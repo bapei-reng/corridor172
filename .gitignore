@@ -74,3 +74,10 @@ Plugins/**/Intermediate/*
 
 # Cache files for the editor to use
 DerivedDataCache/*
+
+# Unreal Engine local build and editor files
+/Corridor/Binaries/
+/Corridor/Intermediate/
+/Corridor/Saved/
+/Corridor/DerivedDataCache/
+__pycache__/

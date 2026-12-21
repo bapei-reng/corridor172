@@ -1,0 +1,421 @@
+// The design plane is 10 m in front of each intended viewing point.
+// Each fragment is a homothetic copy at its own physical depth.
+struct FHangingPattern
+{
+    FString Name;
+    FVector Eye;
+    TArray<Poly> Parts;
+    TArray<double> Distances;
+    UProceduralMeshComponent* Model=nullptr;
+    bool Taken=false;
+    double Score=0,Gap=0,Drop=0;
+    V BreakAt=V::ZeroVector;
+    FVector World(int I,V P) const
+    {
+        return Eye+FVector(1000,P.X,P.Y+195)*(Distances[I]/1000.);
+    }
+    void Build(AActor* Owner,UMaterialInterface* Ink)
+    {
+        Model=Layer(Owner,Ink);
+        FRelief Art;
+        for(int I=0;I<Parts.Num();++I)
+        {
+            Poly Face;
+            FVector Top=FVector::ZeroVector;
+            for(V P:Parts[I])
+            {
+                FVector A=World(I,P);
+                Face.Add(V(A.Y,A.Z));
+                if(A.Z>Top.Z) Top=A;
+            }
+            double Sum=0; int N=0;
+            for(V P:Face) if(P.Y==Top.Z){Sum+=P.X;++N;}
+            Top.Y=Sum/N;
+            Top.X+=4;
+            Art.Cable(Top,FVector(Top.X,Top.Y,1000),1.45);
+            Art.Plate(Face,Top.X-4,8,FColor(112,126,139),FColor(48,59,70));
+        }
+        Art.Mesh.Upload(Model);
+    }
+    // Symmetric sampled Chamfer distance to polygon edges, including the
+    // cut edges. A separate shared-vertex graph rejects disconnected seams.
+    static double Chamfer(const Poly& A,const Poly& B)
+    {
+        double Sum=0;
+        for(int I=0;I<A.Num();++I) for(int K=0;K<5;++K)
+        {
+            V P=FMath::Lerp(A[I],A[(I+1)%A.Num()],K*.2);
+            double Best=DBL_MAX;
+            for(int J=0;J<B.Num();++J)
+            {
+                V D=B[(J+1)%B.Num()]-B[J];
+                Best=FMath::Min(Best,(P-B[J]-D*FMath::Clamp(((P-B[J])|D)/D.SizeSquared(),0.,1.)).SizeSquared());
+            }
+            Sum+=FMath::Sqrt(Best);
+        }
+        return Sum/(A.Num()*5);
+    }
+    bool Measure(APlayerController* PC,const FView& Cam)
+    {
+        Score=Gap=0;
+        if(Taken || Cam.Eye.X>=Eye.X+Distances[0]-30) return false;
+        TArray<Poly> Observed;
+        TArray<Poly> Screen;
+        V Offset(0,0);
+        int Count=0;
+        for(int I=0;I<Parts.Num();++I)
+        {
+            Poly& Image=Observed.AddDefaulted_GetRef();
+            Poly& Pixels=Screen.AddDefaulted_GetRef();
+            FVector Center=FVector::ZeroVector;
+            for(V P:Parts[I])
+            {
+                FVector W=World(I,P);
+                V Q=Cam.Project(W);
+                if(Cam.Depth(W)<5 || Q.X<0 || Q.Y<0 || Q.X>Cam.Size.X || Q.Y>Cam.Size.Y) return false;
+                Pixels.Add(Q);
+                FVector Ray=Cam.Ray(Q);
+                if(Ray.X<.12) return false;
+                FVector Hit=Cam.Eye+Ray*((Eye.X+1000-Cam.Eye.X)/Ray.X)-Eye;
+                V Flat(Hit.Y,Hit.Z-195);
+                Image.Add(Flat);Offset+=Flat-P;++Count;
+                Center+=W;
+            }
+            FCollisionQueryParams Params(SCENE_QUERY_STAT(HangingView),false,PC->GetPawn());
+            if(PC->GetWorld()->LineTraceTestByChannel(Cam.Eye,Center/Parts[I].Num(),ECC_Visibility,Params)) return false;
+        }
+        double Error=0;
+        for(int I=0;I<Parts.Num();++I)
+        {
+            for(V& P:Observed[I]) P-=Offset/Count;
+            Error+=Chamfer(Observed[I],Parts[I])+Chamfer(Parts[I],Observed[I]);
+            for(int J=0;J<I;++J) for(int K=0;K<Parts[I].Num();++K)
+            {
+                int L=Parts[J].IndexOfByKey(Parts[I][K]);
+                if(L==INDEX_NONE) continue;
+                double G=(Observed[I][K]-Observed[J][L]).Size();
+                if(G>Gap){Gap=G;BreakAt=(Screen[I][K]+Screen[J][L])*.5;}
+            }
+        }
+        Error/=2*Parts.Num();
+        Score=100./(1.+(Error+Gap*.28)/48.);
+        return Gap<=15 && Error<=6;
+    }
+};
+
+struct FHallStage
+{
+    struct FBlock
+    {
+        AActor* Body;
+        FVector Foot;
+        double Size;
+        FClock Timer;
+        void Resize(double Factor)
+        {
+            double D=Size*Factor;
+            Body->SetActorTransform(FTransform(FQuat::Identity,Foot+FVector(0,0,D*.5),FVector(D*.01)));
+        }
+    };
+    APlayerController* PC=nullptr;
+    AActor* Gate=nullptr;
+    TArray<AActor*> Panels;
+    TArray<FBlock> Blocks;
+    TArray<FHangingPattern> Groups;
+    UProceduralMeshComponent *Seal=nullptr,*Volley=nullptr;
+    UStaticMeshComponent *Shield=nullptr,*Hammer=nullptr,*Bot=nullptr;
+    bool Guard=false,Armed=false,Locked=false,Blocking=false,Broken=false,Companion=false;
+    double RoadX() const {return Guard?0.:2400.;}
+    bool OnRoad() const
+    {
+        return Guard || (PC->GetPawn() && PC->GetPawn()->GetActorLocation().X>=RoadX());
+    }
+    int Best=-1;
+    double Raise=0,Swing=0,Flight=-1,Delay=.8,Elapsed=0,Shatter=0,Notice=0;
+    FString Status;
+    void Say(FString Value){Status=Value;Notice=2.;}
+    static Poly Rect(double X,double Y,double W,double H)
+    {
+        return {{X,Y},{X+W,Y},{X+W,Y+H},{X,Y+H}};
+    }
+    void Init(APlayerController* Controller,UMaterialInterface* Ink,bool Defense)
+    {
+        PC=Controller;Guard=Defense;
+        auto* World=PC->GetWorld();
+        for(TActorIterator<AActor> It(World);It;++It)
+        {
+            AActor* A=*It;
+            if(A->ActorHasTag(TEXT("HallExit"))) Gate=A;
+            if(A->ActorHasTag(TEXT("BreakDoor"))) Panels.Add(A);
+            if(A->ActorHasTag(TEXT("HallBlock")))
+            {
+                double Size=A->GetActorScale3D().X*100.;
+                Blocks.Add({A,A->GetActorLocation()-FVector(0,0,Size*.5),Size,{}});
+            }
+        }
+        AActor* Visuals=World->SpawnActor<AActor>();
+        auto Add=[&](const TCHAR* Name,double Y,TArray<Poly> Shape,TArray<double> Depth,double Z=160.)
+        {
+            FHangingPattern& G=Groups.AddDefaulted_GetRef();
+            G.Name=Name;G.Eye=FVector(520,Y,Z);
+            G.Parts=MoveTemp(Shape);G.Distances=MoveTemp(Depth);
+            if(!Guard) G.Build(Visuals,Ink);
+        };
+        Add(TEXT("盾牌"),-145,{
+            {{-120,80},{0,138},{120,80},{120,32},{-120,32}},
+            {{-120,32},{0,32},{0,-147},{-88,-68}},
+            {{0,32},{120,32},{88,-68},{0,-147}}},{600,1030,1440});
+        Add(TEXT("战锤"),160,{
+            {{-126,119},{-109,137},{109,137},{126,119},{126,50},{109,32},{18,32},{-18,32},{-109,32},{-126,50}},
+            Rect(-18,-146,36,178)},{625,1400});
+        Add(TEXT("锈蚀扳手"),509,{
+            {{-78,132},{-32,88},{32,88},{78,132},{84,52},{20,0},{-20,0},{-84,52}},
+            {{-20,0},{20,0},{20,-109},{35,-140},{-35,-140},{-20,-109}}},{690,1320});
+        Add(TEXT("故障机体"),-420,{
+            {{-72,52},{-72,115},{-40,139},{68,125},{68,52},{26,52},{-26,52}},
+            {{-26,52},{26,52},{87,3},{49,-80},{-40,-80},{-87,12}},
+            {{-40,-80},{49,-80},{70,-141},{-65,-116}}},{650,987,1380});
+        Add(TEXT("伴随机器人"),-680,{
+            {{-69,55},{-69,116},{-47,138},{47,138},{69,116},{69,55},{40,55},{-40,55}},
+            {{-40,55},{40,55},{70,28},{70,-51},{0,-115},{-70,-51},{-70,28}},
+            Rect(-111,-51,41,79),Rect(70,-51,41,79)},{610,1260,920,1470},430.);
+        auto Gear=[&](const TCHAR* Key)
+        {
+            auto* Part=NewObject<UStaticMeshComponent>(Visuals);
+            Part->SetMobility(EComponentMobility::Movable);
+            Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Part->SetGenerateOverlapEvents(false);
+            Part->SetCastShadow(false);
+            const FString Path=FString::Printf(TEXT("/Game/Lab/Gear/SM_%s/StaticMeshes/SM_%s.SM_%s"),Key,Key,Key);
+            auto* Asset=LoadObject<UStaticMesh>(nullptr,*Path);
+            ensureAlwaysMsgf(Asset,TEXT("Missing equipment %s"),*Path);
+            Part->SetStaticMesh(Asset);
+            Part->RegisterComponent();
+            return Part;
+        };
+        Shield=Gear(TEXT("Shield"));
+        Hammer=Gear(TEXT("Hammer"));
+        Bot=Gear(TEXT("Drone"));
+        Volley=Layer(Visuals,Ink);
+        Armed=Guard;
+        Companion=Guard && World->GetAuthGameMode() && UGameplayStatics::HasOption(World->GetAuthGameMode()->OptionsString,TEXT("Follower"));
+        if(!Panels.IsEmpty())
+        {
+            Seal=Layer(Visuals,Ink);
+            FRelief Lock;
+            for(double Y:{-78.,59.})
+                Lock.Plate(Rect(Y,0,19,240),389,3,FColor(105,124,137),FColor(61,77,90));
+            for(double Z:{22.,182.}) Lock.Plate(Rect(-77,Z,154,14),387,4,FColor(117,133,141),FColor(58,73,85));
+            Lock.Plate({{-40,119},{0,159},{40,119},{0,79}},386,4,FColor(191,205,216),FColor(47,59,69));
+            Lock.Plate(Rect(-19,125,38,10),383,2,FColor::White,FColor(254,179,64));
+            Lock.Plate(Rect(-3,101,6,24),383,2,FColor::White,FColor(254,179,64));
+            Lock.Mesh.Upload(Seal);
+            Seal->SetWorldLocation(FVector(RoadX(),0,0));
+            FRelief Rays;
+            for(double X:{-105.,-35.,35.,105.})
+                for(double Z:{-60.,0.,60.,120.})
+                    Rays.Plate({{X-17,Z},{X,Z+12},{X+17,Z},{X,Z-12}},0,38,FColor(255,79,24),FColor(255,217,136));
+            Rays.Mesh.Upload(Volley);
+            Volley->SetVisibility(false);
+        }
+        Shield->SetVisibility(false);Hammer->SetVisibility(false);Bot->SetVisibility(false);
+    }
+    void Scan()
+    {
+        if(Guard) return;
+        FVector Eye;FRotator Aim;
+        PC->PlayerCameraManager->GetCameraViewPoint(Eye,Aim);
+        FRotationMatrix Axes(Aim);
+        int W,H; PC->GetViewportSize(W,H);
+        FView View{Eye,Aim.Vector(),Axes.GetUnitAxis(EAxis::Y),Axes.GetUnitAxis(EAxis::Z),V(W,H),
+            W*.5/FMath::Tan(FMath::DegreesToRadians(PC->PlayerCameraManager->GetFOVAngle()*.5))};
+        Best=-1;Locked=false;
+        for(int I=0;I<Groups.Num();++I)
+        {
+            auto& G=Groups[I];
+            bool Aligned=G.Measure(PC,View);
+            if(I==4 && (!PC->GetCharacter()->GetCharacterMovement()->IsMovingOnGround() ||
+                FMath::Abs(PC->GetCharacter()->GetActorLocation().Z-368)>6)) Aligned=false;
+            if(G.Score>0 && (Best<0 || (!Locked && Aligned) || (Aligned==Locked && G.Score>Groups[Best].Score)))
+            { Best=I;Locked=Aligned; }
+        }
+    }
+    bool Collect()
+    {
+        Scan();
+        if(!Locked) return false;
+        auto& G=Groups[Best];
+        G.Taken=true;
+        G.Model->SetVisibility(false);
+        if(Best==2 || Best==3)
+        {
+            FRelief Scrap;
+            for(auto P:G.Parts) Scrap.Plate(P,0,18,FColor(85,94,104),FColor(47,54,63));
+            Scrap.Mesh.Upload(G.Model);
+            G.Model->SetVisibility(true);
+            G.Drop=1;
+            Say(G.Name+TEXT("  /  已损坏，无法使用"));
+        }
+        else Say(G.Name+TEXT("  /  获取成功"));
+        Armed=Groups[0].Taken && Groups[1].Taken;
+        Companion=Groups[4].Taken;
+        if(Armed && Gate) Gate->SetActorEnableCollision(false);
+        UE_LOG(LogTemp,Display,TEXT("Hall acquired %d score %.2f gap %.2f"),Best,G.Score,G.Gap);
+        Scan();return true;
+    }
+    bool Selected(const FBlock& B,const FView& Cam,const FEdit& E) const
+    {
+        if(!E.Valid()) return false;
+        double R=B.Size*B.Timer.Scale*.5;
+        for(int X:{-1,1}) for(int Y:{-1,1}) for(int Z:{0,2})
+        {
+            FVector P=B.Foot+FVector(X,Y,Z)*R;
+            if(Cam.Depth(P)<1 || !E.Contains(Cam.Project(P))) return false;
+        }
+        FHitResult Hit;
+        FCollisionQueryParams Params(SCENE_QUERY_STAT(BlockView),false,PC->GetPawn());
+        return PC->GetWorld()->LineTraceSingleByChannel(Hit,Cam.Eye,B.Body->GetActorLocation(),ECC_Visibility,Params) && Hit.GetActor()==B.Body;
+    }
+    double Base(const FView& Cam,const FEdit& E) const
+    {
+        double Limit=0;
+        for(auto& B:Blocks) if(Selected(B,Cam,E)) Limit=FMath::Max(Limit,B.Timer.Scale);
+        return Limit>0?Limit:1.;
+    }
+    bool Clear(const FBlock& B,double Scale) const
+    {
+        double R=B.Size*Scale*.5;
+        FCollisionQueryParams Params(SCENE_QUERY_STAT(BlockFit),false,B.Body);
+        return !PC->GetWorld()->OverlapBlockingTestByChannel(B.Foot+FVector(0,0,R),FQuat::Identity,
+            ECC_Pawn,FCollisionShape::MakeBox(FVector(R-.05)),Params);
+    }
+    void Commit(const FView& Cam,const FEdit& E)
+    {
+        // Freeze membership before a nearer resized block can occlude a farther one.
+        TArray<FBlock*> Targets;
+        for(auto& B:Blocks) if(Selected(B,Cam,E)) Targets.Add(&B);
+        for(FBlock* Target:Targets)
+        {
+            FBlock& B=*Target;
+            double Size=FMath::Min(5.,B.Timer.Scale*E.Scale);
+            if(!Clear(B,Size)){Say(TEXT("空间不足  /  请让开方块"));continue;}
+            B.Resize(Size); B.Timer={Size,10.f};
+        }
+    }
+    bool Input(FKey K,EInputEvent Event)
+    {
+        if(K==EKeys::LeftMouseButton && (Guard || Groups[0].Taken))
+        {
+            Blocking=Event!=IE_Released && Swing<=0;return true;
+        }
+        if(K==EKeys::RightMouseButton && (Guard || Groups[1].Taken))
+        {
+            if(Event==IE_Pressed && Swing<=0 && !Blocking) Swing=.55;
+            return true;
+        }
+        return false;
+    }
+    void Impact()
+    {
+        FVector Eye; FRotator Aim; PC->GetPlayerViewPoint(Eye,Aim);
+        FHitResult Hit;
+        FCollisionQueryParams Params(SCENE_QUERY_STAT(Hammer),false,PC->GetPawn());
+        if(!PC->GetWorld()->SweepSingleByChannel(Hit,Eye,Eye+Aim.Vector()*195,FQuat::Identity,ECC_Visibility,FCollisionShape::MakeSphere(10.f),Params)
+            || !Panels.Contains(Hit.GetActor())) return;
+        Broken=true;Seal->SetVisibility(false);
+        for(auto* A:Panels) A->SetActorEnableCollision(false);
+        Say(TEXT("门锁破裂  /  左转后举盾"));
+    }
+    void Defend(double Dt,FVector P)
+    {
+        if(!Broken) return;
+        if(Shatter<1)
+        {
+            Shatter+=Dt;
+            for(int I=0;I<Panels.Num();++I)
+            {
+                auto* A=Panels[I];
+                A->AddActorWorldOffset(FVector(120+(I*37)%210,(I%3-1)*100,125-710*Shatter)*Dt);
+                A->AddActorWorldRotation(FRotator(275*Dt,Dt*I*18,75*Dt));
+                if(Shatter>=1 || A->GetActorLocation().Z<0) A->SetActorHiddenInGame(true);
+            }
+        }
+        if(P.X<900 || P.Y<-707)
+        {
+            Flight=-1;Volley->SetVisibility(false);return;
+        }
+        if(Flight<0)
+        {
+            if((Delay-=Dt)>0) return;
+            Flight=0;Volley->SetVisibility(true);
+        }
+        double Last=-790+Flight*590;
+        Flight+=Dt;
+        double Y=-790+Flight*590;
+        Volley->SetWorldLocationAndRotation(FVector(RoadX()+1050,Y,110),FRotator(0,-90,0));
+        if(Last<=P.Y+34 && Y>=P.Y-34 && P.Y<-95)
+        {
+            if(Blocking && PC->GetControlRotation().Vector().Y<-.5) Say(TEXT("正面格挡"));
+            else
+            {
+                auto* Ch=PC->GetCharacter();
+                Ch->SetActorLocation(FVector(RoadX()+1050,0,99));
+                Ch->GetCharacterMovement()->StopMovementImmediately();
+                PC->SetControlRotation(FRotator(0,-90,0));
+                Say(TEXT("命中  /  面向弹幕按住左键"));
+            }
+            Y=160;
+        }
+        if(Y>140){Flight=-1;Delay=.45;Volley->SetVisibility(false);}
+    }
+    void Tick(float Dt)
+    {
+        auto* Ch=PC->GetCharacter();
+        if(!Ch) return;
+        FVector P=Ch->GetActorLocation();
+        Elapsed+=Dt;Notice-=Dt;
+        if(!Guard)
+        {
+            Scan();
+            for(auto& B:Blocks) if(B.Timer.Seconds>0 && (B.Timer.Seconds-=Dt)<=0)
+            {
+                if(B.Timer.Scale<1 && !Clear(B,1)){B.Timer.Seconds=.05f;continue;}
+                B.Timer={};B.Resize(1.);
+            }
+            for(auto& G:Groups) if(G.Drop>0)
+            {
+                G.Drop=FMath::Max(0.,G.Drop-Dt);
+                G.Model->SetWorldLocationAndRotation(FVector(1520,G.Eye.Y,20+335*(2*G.Drop-G.Drop*G.Drop)),FRotator(-90*(1-G.Drop),0,0));
+            }
+            if(Armed && Gate)
+            {
+                Gate->SetActorLocation(FVector(2408,0,405));
+
+            }
+        }
+        Raise=FMath::FInterpConstantTo(Raise,Blocking?1.:0.,double(Dt),5.);
+        if(Swing>.32 && Swing-Dt<=.32 && OnRoad()) Impact();
+        Swing=FMath::Max(0.,Swing-Dt);
+        Defend(Dt,P-FVector(RoadX(),0,0));
+        FVector Eye; FRotator Aim; PC->GetPlayerViewPoint(Eye,Aim);
+        auto Equip=[&](UStaticMeshComponent* M,bool Has,FVector At,FRotator Tilt,double Scale)
+        {
+            M->SetVisibility(Has);
+            if(Has) M->SetWorldTransform(FTransform(Aim.Quaternion()*Tilt.Quaternion(),Eye+Aim.RotateVector(At),FVector(Scale)));
+        };
+        double Arc=FMath::Sin(PI*Swing/.55);
+        Equip(Shield,Guard || Groups[0].Taken,FVector(39,-25+19*Raise,-30+15*Raise),FRotator(5,75+15*Raise,6-6*Raise),.235);
+        Equip(Hammer,Guard || Groups[1].Taken,FVector(34+9*Arc,24-19*Arc,-16-2*Arc),FRotator(-62*Arc,-24,-13+30*Arc),.175);
+        if(Companion)
+        {
+            FVector Target=P+FRotator(0,Aim.Yaw,0).RotateVector(FVector(68,-53,77+5*FMath::Sin(Elapsed*3)));
+            FHitResult Hit;
+            FCollisionQueryParams Params(SCENE_QUERY_STAT(Bot),false,Ch);
+            if(PC->GetWorld()->LineTraceSingleByChannel(Hit,Eye,Target,ECC_Visibility,Params)) Target=Hit.Location+Hit.Normal*15;
+            FVector Next=!Bot->IsVisible() || FVector::Dist(Target,Bot->GetComponentLocation())>240?Target:FMath::VInterpTo(Bot->GetComponentLocation(),Target,Dt,6);
+            Bot->SetVisibility(true);
+            Bot->SetWorldTransform(FTransform(FRotator(0,Aim.Yaw+90,0),Next,FVector(.098)));
+        }
+    }
+};
+

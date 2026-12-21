@@ -21,6 +21,7 @@ public:
     virtual void Tick(float DeltaSeconds) override;
     bool Handle(FKey Key, EInputEvent Event, float Delta=0.f);
 private:
+    UPROPERTY(Transient) TObjectPtr<UFont> GuideTypeface;
     UPROPERTY() TObjectPtr<UMaterialInterface> WhiteLight;
     UPROPERTY() TObjectPtr<UMaterialInterface> Ink;
     UPROPERTY() TObjectPtr<UMaterialInterface> Print;

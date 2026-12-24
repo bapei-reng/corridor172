@@ -3,7 +3,7 @@ import unreal as u
 import os
 assets=u.EditorAssetLibrary
 tools=u.AssetToolsHelpers.get_asset_tools()
-for key in ['Shield','Hammer','Drone']:
+for key in ['Shield','Hammer','Drone','RustWrench','BrokenBot']:
     name='SM_'+key
     folder='/Game/Lab/Gear'
     if assets.does_asset_exist(folder+'/'+name+'/StaticMeshes/'+name): continue

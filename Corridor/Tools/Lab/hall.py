@@ -72,11 +72,7 @@ def hall():
     box('Rear',(-10,0,500),(20,1800,1000))
     box('Lintel',(2410,0,635),(20,200,730))
     box('Lock',(2408,0,135),(16,200,270),'Frame',True,'HallExit')
-    box('Landing',(2510,0,-10),(220,200,20),'Floor')
-    for y in [-110,110]:
-        box('Return',(2510,y,135),(220,20,270))
-    box('Cap',(2630,0,135),(20,200,270),'Diffuser')
-    box('Canopy',(2510,0,280),(220,200,20),'Ceiling')
+    guard_road(2400)
     box('Lookout',(510,-680,135),(220,250,270),'Trim')
     for y in [-802,-558]:
         box('Strip',(510,y,271),(220,4,2),'Guide',False)
@@ -89,26 +85,25 @@ def hall():
         for side in [-1,1]:
             box('Socket',(x,y+side*55,.45),(110,3,.9),'Guide',False)
 
-def guard():
-    spawn(u.PlayerStart,'Arrival',(120,0,100))
+def guard_road(start):
+    # Share the hall floor edge and exit gate. No entry wall or second spawn.
     for x,y,w,d in [(600,0,1200,300),(1050,-475,300,650)]:
-        box('Floor',(x,y,-10),(w,d,20),'Floor')
-        box('Ceiling',(x,y,310),(w,d,20),'Ceiling')
-    for x,y,w,d in [(-10,0,20,300),(600,160,1200,20),(450,-160,900,20),(890,-475,20,650),(1210,-325,20,950),(1050,-810,300,20)]:
-        box('Panel',(x,y,150),(w,d,300))
-        box('Trim',(x,y,13),(w+4,d+4,26),'Trim',False)
-        box('Trace',(x,y,27),(w+6,d+6,2),'Guide',False)
+        box('Floor',(start+x,y,-10),(w,d,20),'Floor')
+        box('Ceiling',(start+x,y,310),(w,d,20),'Ceiling')
+    for x,y,w,d in [(600,160,1200,20),(450,-160,900,20),(890,-475,20,650),(1210,-325,20,950),(1050,-810,300,20)]:
+        box('Panel',(start+x,y,150),(w,d,300))
+        box('Trim',(start+x,y,13),(w+4,d+4,26),'Trim',False)
+        box('Trace',(start+x,y,27),(w+6,d+6,2),'Guide',False)
     for x,y in [(170,0),(610,0),(1050,0),(1050,-340),(1050,-675)]:
-        lamp(x,y,300,600.)
+        lamp(start+x,y,300,600.)
     for y in [-117,117]:
-        box('Jamb',(400,y,150),(30,66,300),'Trim')
-    box('Lintel',(400,0,270),(30,168,60),'Trim')
+        box('Jamb',(start+400,y,150),(30,66,300),'Trim')
+    box('Lintel',(start+400,0,270),(30,168,60),'Trim')
     for i in range(6):
         for j in range(4):
-            box('Fracture',(400,-70+i*28,30+j*60),(15,27.8,59.8),'Frame' if (i+j)%2 else 'Trim',True,'BreakDoor')
+            box('Fracture',(start+400,-70+i*28,30+j*60),(15,27.8,59.8),'Frame' if (i+j)%2 else 'Trim',True,'BreakDoor')
     for x in [945,1015,1085,1155]:
-        box('Emitter',(x,-796,112),(54,8,54),'Recess',False)
-        box('Core',(x,-791,112),(35,2,9),'Diffuser',False)
+        box('Emitter',(start+x,-796,112),(54,8,54),'Recess',False)
+        box('Core',(start+x,-791,112),(35,2,9),'Diffuser',False)
 
 generate('L_Hall',hall)
-generate('L_Guard',guard)

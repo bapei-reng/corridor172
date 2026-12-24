@@ -24,7 +24,7 @@ ACorridorPlayerController::ACorridorPlayerController()
 void ACorridorPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
-    if (IsLocalPlayerController() && (GetWorld()->GetMapName().EndsWith(TEXT("L_Reflection")) || GetWorld()->GetMapName().EndsWith(TEXT("L_Hall")) || GetWorld()->GetMapName().EndsWith(TEXT("L_Guard")) || TActorIterator<ALabGlassDoor>(GetWorld()) || TActorIterator<AIntroPortal>(GetWorld())))
+    if (IsLocalPlayerController() && (GetWorld()->GetMapName().EndsWith(TEXT("L_Reflection")) || GetWorld()->GetMapName().EndsWith(TEXT("L_Hall")) || GetWorld()->GetMapName().EndsWith(TEXT("L_NegativeSpace")) || GetWorld()->GetMapName().EndsWith(TEXT("L_Sequence")) || GetWorld()->GetMapName().EndsWith(TEXT("L_ImpossibleBridge")) || GetWorld()->GetMapName().EndsWith(TEXT("L_DualProjection")) || GetWorld()->GetMapName().EndsWith(TEXT("L_Guard")) || TActorIterator<ALabGlassDoor>(GetWorld()) || TActorIterator<AIntroPortal>(GetWorld())))
     {
         ClientSetHUD(ATransferHUD::StaticClass());
     }

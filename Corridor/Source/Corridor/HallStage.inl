@@ -7,6 +7,7 @@ struct FHangingPattern
     TArray<Poly> Parts;
     TArray<double> Distances;
     UProceduralMeshComponent* Model=nullptr;
+    UStaticMeshComponent* Wreck=nullptr;
     bool Taken=false;
     double Score=0,Gap=0,Drop=0;
     V BreakAt=V::ZeroVector;
@@ -32,8 +33,68 @@ struct FHangingPattern
             for(V P:Face) if(P.Y==Top.Z){Sum+=P.X;++N;}
             Top.Y=Sum/N;
             Top.X+=4;
-            Art.Cable(Top,FVector(Top.X,Top.Y,1000),1.45);
-            Art.Plate(Face,Top.X-4,8,FColor(112,126,139),FColor(48,59,70));
+            const double Scale=Distances[I]/1000.;
+            const FVector Up(0,0,Scale);
+            const FVector Join=Top+Up*27;
+            Art.Cable(Join,FVector(Top.X,Top.Y,1000),1.4);
+            for(double Side:{-1.,1.})
+                Art.Cable(Top+FVector(0,Side*3*Scale,0),Join,1.25*Scale);
+            Art.Cable(Top,Top+Up*7,4.8*Scale);
+            Art.Cable(Join-Up*4,Join+Up*5,3.6*Scale);
+            Art.Cable(Join+Up*5,Join+Up*8,2.6*Scale);
+            Art.Plate(Face,Top.X-4,8,FColor(194,203,200),FColor(31,41,49));
+            // Build each inset in the original facet fan so the cut edges stay fixed.
+            V Center(0,0);
+            for(V P:Face) Center+=P;
+            Center/=Face.Num();
+            const FColor Signal(105,235,243),Shadow(21,32,42),Steel(149,164,170);
+            double Clearance=1000.;
+            for(int J=0;J<Face.Num();++J)
+            {
+                V A=Face[J],B=Face[(J+1)%Face.Num()];
+                auto At=[&](V P,double T){
+                    V Q=FMath::Lerp(P,Center,T);
+                    return FVector(Top.X-5.35-1.8*T,Q.X,Q.Y);
+                };
+                V Edge=B-A;
+                double Along=FMath::Clamp(((Center-A)|Edge)/Edge.SizeSquared(),0.,1.);
+                Clearance=FMath::Min(Clearance,(Center-A-Edge*Along).Size());
+                auto Strip=[&](double Start,double End,double Outer,double Inner,FColor Color)
+                {
+                    V L=FMath::Lerp(A,B,Start),R=FMath::Lerp(A,B,End);
+                    FColor Tint=VentPattern::MeshColor(Color);
+                    Art.Mesh.Tri(At(L,Outer),At(R,Outer),At(R,Inner),Tint);
+                    Art.Mesh.Tri(At(R,Inner),At(L,Inner),At(L,Outer),Tint);
+                };
+                bool Lit=A.Y+B.Y>2*Center.Y;
+                Strip(.0,1.,.10,.14,Lit?Steel:FColor(80,98,107));
+                Strip(.08,.92,.17,.225,Signal);
+                Strip(.0,1.,.26,.32,Lit?FColor(181,188,182):FColor(91,109,116));
+                Strip(.0,1.,.32,.76,Lit?FColor(99,126,136):FColor(71,93,104));
+                Strip(.0,1.,.76,1.,FColor(53,71,81));
+                if(Edge.Size()>70*Scale)
+                    for(int K=0;K<3;++K)
+                        Strip(.08+K*.06,.11+K*.06,.23,.255,FColor(244,162,60));
+            }
+            // Recessed hex socket, steel collar and illuminated locking pin.
+            double Radius=FMath::Min(Clearance*.58,14.*Scale);
+            auto Nut=[&](double Size,double Depth,FColor Tint)
+            {
+                Poly Ring;
+                for(int K=0;K<6;++K)
+                {
+                    double Angle=K*UE_DOUBLE_PI/3.;
+                    Ring.Add(Center+V(FMath::Cos(Angle),FMath::Sin(Angle))*Radius*Size);
+                }
+                Art.Plate(Ring,Top.X-Depth,1.,Steel,Tint);
+            };
+            if(Radius>1.)
+            {
+                Nut(1.,7.6,Shadow);
+                Nut(.76,8.2,Steel);
+                Nut(.56,8.8,Shadow);
+                Nut(.32,9.4,Signal);
+            }
         }
         Art.Mesh.Upload(Model);
     }
@@ -123,6 +184,7 @@ struct FHallStage
     TArray<FBlock> Blocks;
     TArray<FHangingPattern> Groups;
     UProceduralMeshComponent *Seal=nullptr,*Volley=nullptr;
+    UPointLightComponent* VolleyLight=nullptr;
     UStaticMeshComponent *Shield=nullptr,*Hammer=nullptr,*Bot=nullptr;
     bool Guard=false,Armed=false,Locked=false,Blocking=false,Broken=false,Companion=false;
     double RoadX() const {return Guard?0.:2400.;}
@@ -196,6 +258,16 @@ struct FHallStage
         Shield=Gear(TEXT("Shield"));
         Hammer=Gear(TEXT("Hammer"));
         Bot=Gear(TEXT("Drone"));
+        if(!Guard)
+        {
+            Groups[2].Wreck=Gear(TEXT("RustWrench"));
+            Groups[3].Wreck=Gear(TEXT("BrokenBot"));
+            for(int I:{2,3})
+            {
+                Groups[I].Wreck->SetVisibility(false);
+                Groups[I].Wreck->SetCastShadow(true);
+            }
+        }
         Volley=Layer(Visuals,Ink);
         Armed=Guard;
         Companion=Guard && World->GetAuthGameMode() && UGameplayStatics::HasOption(World->GetAuthGameMode()->OptionsString,TEXT("Follower"));
@@ -211,12 +283,61 @@ struct FHallStage
             Lock.Plate(Rect(-3,101,6,24),383,2,FColor::White,FColor(254,179,64));
             Lock.Mesh.Upload(Seal);
             Seal->SetWorldLocation(FVector(RoadX(),0,0));
-            FRelief Rays;
+            FTriangles Rays;
+            // Bloom is disabled in this project. Interpolate linear vertex
+            // colours across the shell to retain a soft falloff at close range.
+            const FColor Core=VentPattern::MeshColor(FColor(255,255,250));
+            const FColor Gold=VentPattern::MeshColor(FColor(255,211,105));
+            const FColor Ember=VentPattern::MeshColor(FColor(255,79,24));
+            const FColor Rust=VentPattern::MeshColor(FColor(148,39,22));
+            auto Strip=[&](FVector A,FVector B,FVector C,FVector D,FColor NearTint,FColor FarTint)
+            {
+                Rays.Tri(A,B,C,NearTint);
+                Rays.Colors.Last()=FarTint;
+                Rays.Tri(C,D,A,FarTint);
+                Rays.Colors.Last()=NearTint;
+            };
             for(double X:{-105.,-35.,35.,105.})
                 for(double Z:{-60.,0.,60.,120.})
-                    Rays.Plate({{X-17,Z},{X,Z+12},{X+17,Z},{X,Z-12}},0,38,FColor(255,79,24),FColor(255,217,136));
-            Rays.Mesh.Upload(Volley);
+                {
+                    // Local +X trails the wave as it moves toward world +Y.
+                    auto Ring=[&](int K,double D,double R){
+                        double T=K*2.*UE_DOUBLE_PI/24.+X*.021+Z*.013;
+                        return FVector(D,X+R*FMath::Cos(T),Z+R*FMath::Sin(T));
+                    };
+                    for(int K=0;K<24;++K)
+                    {
+                        auto Band=[&](double D0,double R0,double D1,double R1,FColor Start,FColor End){
+                            Strip(Ring(K,D0,R0),Ring(K+1,D0,R0),Ring(K+1,D1,R1),Ring(K,D1,R1),Start,End);
+                        };
+                        Rays.Tri(Ring(K,-8,3.8),Ring(K+1,-8,3.8),FVector(-10,X,Z),Core);
+                        Band(-8,3.8,-5,6.,Core,Gold);
+                        Band(-5,6.,0,8.,Gold,Ember);
+                        Band(0,8.,8,4.,Ember,Gold);
+                        Band(8,4.,61,1.,Gold,Rust);
+                        if(K%8<6) Band(1,10.,1,11.3,Gold,Ember);
+                        if(K%8<3) Band(6,13.,6,13.7,Ember,Rust);
+                        if(K%6==0)
+                        {
+                            // Thin spiral filaments break up the silhouette
+                            // without filling the gaps between the shots.
+                            const double End=86.+18.*FMath::Sin(X+Z+K);
+                            Strip(Ring(K,4,7.),Ring(K+1,4,7.),Ring(K+3,32,6.),Ring(K+2,32,6.),Core,Gold);
+                            Rays.Tri(Ring(K+2,32,6.),Ring(K+3,32,6.),Ring(K+4,End,2.),Gold);
+                            Rays.Colors.Last()=Ember;
+                        }
+                    }
+                }
+            Rays.Upload(Volley);
             Volley->SetVisibility(false);
+            VolleyLight=NewObject<UPointLightComponent>(Visuals);
+            VolleyLight->SetMobility(EComponentMobility::Movable);
+            VolleyLight->SetCastShadows(false);
+            VolleyLight->SetAttenuationRadius(320.f);
+            VolleyLight->bUseInverseSquaredFalloff=false;
+            VolleyLight->SetLightColor(FLinearColor(1.f,.22f,.035f));
+            VolleyLight->SetIntensity(0.f);
+            VolleyLight->RegisterComponent();
         }
         Shield->SetVisibility(false);Hammer->SetVisibility(false);Bot->SetVisibility(false);
     }
@@ -240,6 +361,20 @@ struct FHallStage
             { Best=I;Locked=Aligned; }
         }
     }
+    void PlaceWreck(FHangingPattern& G)
+    {
+        auto* Mesh=G.Wreck;
+        if(!Mesh || !Mesh->GetStaticMesh()) return;
+        const bool Tool=&G==&Groups[2];
+        const double T=1.-G.Drop;
+        const auto Bounds=Mesh->GetStaticMesh()->GetBounds();
+        const double Scale=(Tool?116.:109.)/(2.*Bounds.BoxExtent.Z);
+        // Rotate onto the back and use the mesh bounds to seat the object.
+        const FRotator Rotation(0,90.+(Tool?22.:-14.)*T,-90.*T);
+        const double Height=Bounds.BoxExtent.Y*Scale+.3;
+        const FVector Center(1520,G.Eye.Y,FMath::Lerp(355.,Height,T*T));
+        Mesh->SetWorldTransform(FTransform(Rotation,Center-Rotation.RotateVector(Bounds.Origin*Scale),FVector(Scale)));
+    }
     bool Collect()
     {
         Scan();
@@ -249,11 +384,10 @@ struct FHallStage
         G.Model->SetVisibility(false);
         if(Best==2 || Best==3)
         {
-            FRelief Scrap;
-            for(auto P:G.Parts) Scrap.Plate(P,0,18,FColor(85,94,104),FColor(47,54,63));
-            Scrap.Mesh.Upload(G.Model);
-            G.Model->SetVisibility(true);
-            G.Drop=1;
+            // The ropes and projection mesh stay hidden after assembly.
+            G.Drop=1.;
+            G.Wreck->SetVisibility(true);
+            PlaceWreck(G);
             Say(G.Name+TEXT("  /  已损坏，无法使用"));
         }
         else Say(G.Name+TEXT("  /  获取成功"));
@@ -342,17 +476,40 @@ struct FHallStage
         }
         if(P.X<900 || P.Y<-707)
         {
+            if(VolleyLight) VolleyLight->SetIntensity(0.f);
             Flight=-1;Volley->SetVisibility(false);return;
         }
         if(Flight<0)
         {
-            if((Delay-=Dt)>0) return;
+            Delay-=Dt;
+            if(VolleyLight)
+            {
+                VolleyLight->SetWorldLocation(FVector(RoadX()+1050,-790,140));
+                VolleyLight->SetIntensity(8.f*FMath::Clamp(1.f-float(Delay)/.36f,0.f,1.f));
+            }
+            if(Delay>0)
+            {
+                if(Delay<.32)
+                {
+                    // Collapse the trails against the emitter until release.
+                    Volley->SetWorldLocationAndRotation(FVector(RoadX()+1050,-790,110),FRotator(0,-90,0));
+                    Volley->SetWorldScale3D(FVector(.035,1.,1.));
+                    Volley->SetVisibility(true);
+                }
+                return;
+            }
             Flight=0;Volley->SetVisibility(true);
         }
         double Last=-790+Flight*590;
         Flight+=Dt;
         double Y=-790+Flight*590;
         Volley->SetWorldLocationAndRotation(FVector(RoadX()+1050,Y,110),FRotator(0,-90,0));
+        Volley->SetWorldScale3D(FVector(FMath::Clamp(Flight*6.,.035,1.),1.,1.));
+        if(VolleyLight)
+        {
+            VolleyLight->SetWorldLocation(FVector(RoadX()+1050,Y,140));
+            VolleyLight->SetIntensity(3.f+5.f*FMath::Max(0.f,1.f-float(Flight)*6.f));
+        }
         if(Last<=P.Y+34 && Y>=P.Y-34 && P.Y<-95)
         {
             if(Blocking && PC->GetControlRotation().Vector().Y<-.5) Say(TEXT("正面格挡"));
@@ -366,7 +523,7 @@ struct FHallStage
             }
             Y=160;
         }
-        if(Y>140){Flight=-1;Delay=.45;Volley->SetVisibility(false);}
+        if(Y>140){Flight=-1;Delay=.45;Volley->SetVisibility(false);if(VolleyLight) VolleyLight->SetIntensity(0.f);}
     }
     void Tick(float Dt)
     {
@@ -384,8 +541,9 @@ struct FHallStage
             }
             for(auto& G:Groups) if(G.Drop>0)
             {
-                G.Drop=FMath::Max(0.,G.Drop-Dt);
-                G.Model->SetWorldLocationAndRotation(FVector(1520,G.Eye.Y,20+335*(2*G.Drop-G.Drop*G.Drop)),FRotator(-90*(1-G.Drop),0,0));
+                G.Drop=FMath::Max(0.,G.Drop-Dt/.82);
+                PlaceWreck(G);
+                if(G.Drop==0.) UE_LOG(LogTemp,Display,TEXT("Scrap landed %s"),*GetNameSafe(G.Wreck->GetStaticMesh()));
             }
             if(Armed && Gate)
             {

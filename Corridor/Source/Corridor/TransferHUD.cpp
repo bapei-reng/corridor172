@@ -9,6 +9,7 @@
 #include "IntroPortal.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PointLightComponent.h"
+#include "Engine/StaticMeshActor.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Camera/PlayerCameraManager.h"
@@ -53,6 +54,7 @@ struct FEdit
     V Source=V::ZeroVector, Half=V::ZeroVector, Dest=V::ZeroVector;
     double Scale=1, Angle=0;
     bool Mirror=false;
+    uint8 Actions=0; // Circuit: translation, quarter turn, reflection.
     // A distant or clipped contour may be narrower than six pixels.
     // Retain a drag with nonzero pixel extent, but never a plain click.
     bool Valid() const { return Half.X>=.5 && Half.Y>=.5; }
@@ -322,10 +324,110 @@ static double UnionArea(const TArray<Poly>& Shapes)
 using namespace Transfer;
 #include "HallRelief.inl"
 #include "HallStage.inl"
+#include "PhasePuzzle.inl"
+#include "DualProjection.inl"
+
+// Keep service details behind the transfer plane at |Y| = 149.35.
+static void FitLabWallTrim(AActor* Owner,UMaterialInterface* Ink)
+{
+    FTriangles Trim;
+    for(int Side:{-1,1}) for(int Bay=0;Bay<16;++Bay)
+    {
+        const double X=25+250*Bay;
+        const FColor Rail(47,57,59),Steel(116,125,123),Amber(208,146,67),Ice(137,207,214);
+        const FColor Recess(25,32,34),Lip(165,170,159),Paint(195,194,173);
+        auto Strip=[&](double L,double Z,double W,double H,FColor Color,int Level=0,double Lean=0.)
+        {
+            double Y=Side*(149.55-.045*Level);
+            FVector A(X+L,Y,Z),B=A+FVector(W,0,0),D=A+FVector(Lean,0,H),C=B+D-A;
+            FColor K=VentPattern::MeshColor(Color);
+            Trim.Tri(A,B,C,K); Trim.Tri(C,D,A,K);
+        };
+        // Service hatches stay outside the central puzzle band. Recessed
+        // shutters alternate with stencilled route stations on opposite walls.
+        const int Phase=(Bay+2*(Side>0))%4;
+        if(Phase==3 || Phase==2)
+        {
+            const bool Station=Phase==3;
+            const double L=Station?-95.:-54., Z=Station?201.:213.;
+            const double W=Station?80.:108., H=Station?52.:40.;
+            Strip(L,Z,W,H,Recess);
+            Strip(L+1,Z+2,W-2,H-3,Steel,1);
+            Strip(L+1,Z+H-2,W-2,1,Lip,2);
+            Strip(L+3,Z+4,W-6,H-8,Rail,2);
+            for(double U:{L+4,L+W-7}) for(double T:{Z+5,Z+H-8})
+            {
+                Strip(U,T,3,3,Recess,3);
+                Strip(U+.5,T+1,2,1,Lip,4);
+            }
+            if(Station)
+            {
+                // Seven-segment bay IDs, numbered along the walking direction.
+                constexpr int Masks[]={63,6,91,79,102,109,125,7,127,111};
+                for(int Digit=0;Digit<2;++Digit)
+                {
+                    int Bits=Masks[Digit?(Bay+1)%10:(Bay+1)/10];
+                    double U=L+(Side<0?12:51)-Digit*20*Side;
+                    for(int J=0;J<7;++J)
+                    {
+                        if(!(Bits&(1<<J))) continue;
+                        if(J==0 || J==3 || J==6)
+                            Strip(U+3,Z+(J==0?37:J==3?11:24),10,3,Paint,3);
+                        else
+                            Strip(U+(((J<=2)==(Side<0))?13:0),Z+((J==1||J==5)?27:14),3,10,Paint,3);
+                    }
+                }
+                double U=L+(Side<0?54:10);
+                Strip(U,Z+11,16,29,Recess,3);
+                Strip(U+2,Z+34,12,4,Ice,4);
+                for(int J=0;J<3;++J) Strip(U+2,Z+13+J*6,12,2,Steel,4);
+                Strip(L+12,Z+44,56,2,Amber,3);
+            }
+            else
+            {
+                Strip(L+10,Z+7,69,26,Recess,3);
+                for(int J=0;J<5;++J) Strip(L+12,Z+10+J*5,65,2,Steel,4);
+                Strip(L+84,Z+9,12,21,Steel,3);
+                Strip(L+86,Z+12,8,3,Amber,4);
+                Strip(L+86,Z+23,8,4,Recess,4);
+            }
+        }
+        Strip(-124,12,248,23,Rail);
+        Strip(-124,34,248,1.6,Steel,1);
+        Strip(-124,15,248,1,Steel,1);
+        Strip(-121,30,242,1.8,Phase==3?Amber:Steel,1);
+        Strip(-104,18,208,9,Recess,1);
+        Strip(-103,24,206,2,Steel,2);
+        Strip(-103,19,206,1,Steel,2);
+        Strip(-124,264,248,3,Rail);
+        Strip(-124,267,248,1,Steel);
+        for(double End:{-117.,110.})
+        {
+            Strip(End,17,7,12,Steel,1);
+            Strip(End+2,21,3,3,Rail,2);
+        }
+        if(Phase==0)
+        {
+            Strip(-78,238,148,23,Rail,0,8);
+            Strip(-72,258,140,1.2,Steel,1);
+            for(int J=0;J<18;++J) Strip(-67+J*6,242,2.4,12,Steel,1,4);
+            Strip(49,246,15,3,Ice,1);
+            for(int J=0;J<4;++J) Strip(-50+J*11,18,5,10,Amber,3,5);
+        }
+        else if(Phase==1)
+        {
+            Strip(-119,250,37,10,Rail,0,4);
+            for(int J=0;J<=Bay/4;++J) Strip(-114+J*7,252,4,6,Ice,1,2);
+        }
+    }
+    Trim.Upload(Layer(Owner,Ink));
+}
 
 struct FTransferScene
 {
     TUniquePtr<FHallStage> Hall;
+    TUniquePtr<FPhasePuzzle> Phase;
+    TUniquePtr<FDualProjection> Dual;
     FView Cam;
     FEdit Edit;
     TArray<FEdit> History;
@@ -552,15 +654,50 @@ struct FTransferScene
         Poly Glass=Crop(Projected(Cam,G,Box(V::ZeroVector,V(G.W,G.H))),V::ZeroVector,Cam.Size);
         if(Cam.Eye.X<1885) Glass=OnFace(MoveTemp(Glass),Cam,Aperture());
         const double VisibleArea=Area(Glass);
-        if(VisibleArea<1.e-8 || ClipConvex(Selection,Glass).IsEmpty()) return Result;
-        Result.Touch=true;
+        if(VisibleArea<1.e-8) return Result;
+        Result.Touch=!ClipConvex(Selection,Glass).IsEmpty();
+        V Interior(0,0);
+        for(V Q:Glass) Interior+=Q;
+        Interior/=Glass.Num();
         TArray<Poly> Shapes;
         for(const auto& Hole:Candidates)
         {
-            Poly Overlap=ClipConvex(Hole.Rim,Glass);
-            if(Area(Overlap)<=1.e-8) continue;
-            Result.CenterInside|=Target(Hole.Centre,false)==Pane;
-            Shapes.Add(MoveTemp(Overlap));
+            if(Hole.Rim.Num()<3) continue;
+            // PaintHole fills the fan from the pivot through the chipped outer
+            // rim. After a wall clip, the fan may fold over a concavity. Signed
+            // polygon area subtracts those painted lobes instead of counting them.
+            const int Before=Shapes.Num();
+            V A=Hole.Rim.Last();
+            bool Positive=false,Negative=false;
+            for(V B:Hole.Rim)
+            {
+                const double Turn=(A-Hole.Centre)^(B-Hole.Centre);
+                Positive|=Turn>1.e-8;
+                Negative|=Turn< -1.e-8;
+                A=B;
+            }
+            // Ordinary star-shaped holes have disjoint triangles. Clip once.
+            if(!(Positive && Negative))
+            {
+                Poly Piece=ClipConvex(Hole.Rim,Glass);
+                if(Area(Piece)>1.e-9) Shapes.Add(MoveTemp(Piece));
+            }
+            else for(V B:Hole.Rim)
+            {
+                Poly Piece=ClipConvex({Hole.Centre,A,B},Glass);
+                if(Area(Piece)>1.e-9) Shapes.Add(MoveTemp(Piece));
+                A=B;
+            }
+            if(Shapes.Num()==Before) continue;
+            Result.Touch=true;
+            bool Inside=true;
+            V Last=Glass.Last();
+            for(V Next:Glass)
+            {
+                if(((Next-Last)^(Hole.Centre-Last))*((Next-Last)^(Interior-Last))<0) Inside=false;
+                Last=Next;
+            }
+            Result.CenterInside|=Inside && Target(Hole.Centre,false)==Pane;
         }
         Result.Fraction=FMath::Clamp(UnionArea(Shapes)/VisibleArea,0.,1.);
         return Result;
@@ -601,6 +738,26 @@ void ATransferHUD::BeginPlay()
     Faces.Emplace(FName(TEXT("Vector")),FPaths::ProjectContentDir()/TEXT("GuideFonts/CorridorVector.ttf"),
         EFontHinting::Default,EFontLoadingPolicy::LazyLoad);
     const auto Map=GetWorld()->GetMapName();
+    const int PhaseId=Map.EndsWith(TEXT("L_NegativeSpace"))?1:Map.EndsWith(TEXT("L_Sequence"))?2:
+        Map.EndsWith(TEXT("L_ImpossibleBridge"))?3:0;
+    if(Map.EndsWith(TEXT("L_DualProjection")))
+    {
+        Scene=MakeShared<FTransferScene>();
+        Scene->Hall=MakeUnique<FHallStage>();
+        Scene->Hall->Init(PlayerOwner.Get(),Ink,true);
+        Scene->Dual=MakeUnique<FDualProjection>();
+        Scene->Dual->Init(PlayerOwner.Get(),Ink,Scene->Hall.Get());
+        return;
+    }
+    if(PhaseId)
+    {
+        Scene=MakeShared<FTransferScene>();
+        Scene->Hall=MakeUnique<FHallStage>();
+        Scene->Hall->Init(PlayerOwner.Get(),Ink,true);
+        Scene->Phase=MakeUnique<FPhasePuzzle>();
+        Scene->Phase->Init(PlayerOwner.Get(),Ink,PhaseId);
+        return;
+    }
     if(Map.EndsWith(TEXT("L_Hall")) || Map.EndsWith(TEXT("L_Guard")))
     {
         Scene=MakeShared<FTransferScene>();
@@ -644,6 +801,18 @@ void ATransferHUD::BeginPlay()
     }
     for(TActorIterator<ALabGlassDoor> It(GetWorld());It;++It){Door=*It;break;}
     if(!Door) return;
+#if WITH_EDITOR
+    // The first transfer capture must not bake the editor checkerboard.
+    TSet<UMaterialInterface*> WallMaterials;
+    for(TActorIterator<AStaticMeshActor> It(GetWorld());It;++It)
+    {
+        auto* Panel=It->GetStaticMeshComponent();
+        if(Panel && FMath::Abs(FMath::Abs(Panel->GetComponentLocation().Y)-149.8)<1.)
+            WallMaterials.Add(Panel->GetMaterial(0));
+    }
+    for(auto* Finish:WallMaterials) if(Finish) Finish->EnsureIsComplete();
+#endif
+    FitLabWallTrim(Door,Ink);
     Scene=MakeShared<FTransferScene>();
     auto& S=*Scene;
     const FVector X=FVector::ForwardVector,Y=FVector::RightVector;
@@ -811,6 +980,11 @@ void ATransferHUD::Enter()
     S.SnapHold=S.TransformPulse=0;
     S.LastPreview=FEdit{}; S.Edit=FEdit{}; S.History.Reset(); S.Drawing=false; S.Moving=false;
     S.Editing=true;
+    if(S.Phase || S.Dual)
+    {
+        if(S.Phase) S.Phase->Hint.Reset();
+        for(auto* Part:{S.Hall->Shield,S.Hall->Hammer,S.Hall->Bot}) Part->SetVisibility(false);
+    }
     if(Portal) Portal->Editing=true;
     S.Cursor=S.Cam.Size*.5;
     PC->SetIgnoreMoveInput(true);
@@ -823,7 +997,17 @@ void ATransferHUD::Enter()
 void ATransferHUD::ExitEdit(bool Apply)
 {
     auto& S=*Scene;
-    if(S.Hall)
+    if(S.Dual)
+    {
+        S.Dual->Commit(S.Cam,S.Edit,Apply);
+        S.Hall->Tick(0.f);
+    }
+    else if(S.Phase)
+    {
+        S.Phase->Commit(S.Cam,S.Edit,Apply,S.Entry);
+        S.Hall->Tick(0.f);
+    }
+    else if(S.Hall)
     {
         if(Apply && S.Edit.Valid()) S.Hall->Commit(S.Cam,S.Edit);
     }
@@ -889,7 +1073,13 @@ void ATransferHUD::Drag(V Mouse)
         S.Edit.Dest=S.Edit.Source=(Mouse+S.Anchor)*.5;
         S.Edit.Half=V(FMath::Abs(Mouse.X-S.Anchor.X),FMath::Abs(Mouse.Y-S.Anchor.Y))*.5;
     }
-    if(S.Moving) S.Edit.Dest=Mouse-S.Anchor;
+    if(S.Moving)
+    {
+        const V NewDest=Mouse-S.Anchor;
+        if(S.Phase && S.Phase->Number==2 && !NewDest.Equals(S.Edit.Dest,.01)) S.Edit.Actions|=1;
+        S.Edit.Dest=NewDest;
+        if(S.Dual && S.Dual->Stage==3) S.Edit.Dest.Y=S.Edit.Source.Y;
+    }
 }
 bool ATransferHUD::Handle(FKey Key,EInputEvent Event,float Delta)
 {
@@ -920,7 +1110,17 @@ bool ATransferHUD::Handle(FKey Key,EInputEvent Event,float Delta)
         if(Event==IE_Pressed)
         {
             if(S.Editing) ExitEdit(true);
-            else if(!S.Hall || !S.Hall->Collect())
+            else if(S.Dual && S.Dual->ConsumeTab())
+            {
+                if(S.Dual->Stage==5 && !S.Dual->Merge && !OwnsPause && !UGameplayStatics::IsGamePaused(this))
+                {
+                    OwnsPause=UGameplayStatics::SetGamePaused(this,true);
+                    if(OwnsPause) S.Dual->Scan=.45;
+                }
+                return true;
+            }
+            else if(S.Phase && S.Phase->Solved) return true;
+            else if(S.Dual || S.Phase || !S.Hall || !S.Hall->Collect())
             {
                 if(S.Hall) S.Hall->Blocking=false;
                 Enter();
@@ -936,6 +1136,7 @@ bool ATransferHUD::Handle(FKey Key,EInputEvent Event,float Delta)
     {
         if(Event==IE_Pressed || Event==IE_DoubleClick)
         {
+            if(S.Phase && S.Phase->Number==2 && (S.Edit.Actions&1) && S.Edit.Contains(S.Edit.Undo(S.Cursor))) return true;
             S.History.Add(S.Edit);
             if(S.Edit.Valid() && S.Edit.Contains(S.Edit.Undo(S.Cursor)))
             {
@@ -964,7 +1165,34 @@ bool ATransferHUD::Handle(FKey Key,EInputEvent Event,float Delta)
         }
         if(S.Edit.Valid() && !S.Drawing)
         {
+            if(S.Dual && (Key==EKeys::MouseScrollDown || Key==EKeys::MouseScrollUp ||
+                (S.Dual->Stage==3 && (Key==EKeys::F || Key==EKeys::Q || Key==EKeys::E)))) return true;
             FEdit Prev=S.Edit;
+            if(S.Phase && S.Phase->Number==2)
+            {
+                if(Key==EKeys::MouseScrollUp || Key==EKeys::MouseScrollDown) return true;
+                if(Key!=EKeys::F && Key!=EKeys::Q && Key!=EKeys::E) return false;
+                const int Bit=Key==EKeys::F?4:2;
+                if(Event==IE_Repeat || (Prev.Actions&Bit)) return true;
+                const V Axis=S.Cam.Project(S.Phase->World(S.Phase->Axis()));
+                if(Key==EKeys::F)
+                {
+                    S.Edit.Dest.X=2*Axis.X-Prev.Dest.X;
+                    S.Edit.Mirror=!Prev.Mirror;
+                    S.Edit.Angle=-Prev.Angle;
+                }
+                else
+                {
+                    const double Angle=Key==EKeys::Q?-90.:90.;
+                    S.Edit.Dest=Axis+(Prev.Dest-Axis).GetRotated(Angle);
+                    S.Edit.Angle+=Angle;
+                }
+                S.Edit.Actions|=Bit;
+                S.Moving=false;
+                S.TransformPulse=.14f;
+                S.History.Add(Prev);
+                return true;
+            }
             if(Key==EKeys::MouseScrollUp || Key==EKeys::MouseScrollDown)
             {
                 const double Limit=MaxZoom/ScaleBase();
@@ -1002,6 +1230,8 @@ static bool InSource(const FTransferScene& S,const FStamp& Stamp,bool Broken)
 double ATransferHUD::ScaleBase() const
 {
     const auto& S=*Scene;
+    if(S.Dual) return 1.;
+    if(S.Phase) return S.Entry.Scale;
     if(S.Hall) return S.Hall->Base(S.Cam,S.Edit);
     if(Portal || S.Reflection) return S.Entry.Scale;
     double Smallest=DBL_MAX;
@@ -1016,7 +1246,17 @@ void ATransferHUD::AdvanceTimers(float Dt)
 {
     auto& S=*Scene;
     if(S.Editing) return;
-    if(S.Hall){S.Hall->Tick(Dt);return;}
+    if(S.Hall)
+    {
+        const double PreviousSwing=S.Hall->Swing;
+        S.Hall->Tick(Dt);
+        if(S.Dual) S.Dual->Advance(Dt,PreviousSwing);
+        else if(S.Phase) S.Phase->Advance(Dt,S.Entry);
+        else if(S.Hall->Broken && S.Hall->OnRoad() && PlayerOwner->GetPawn() &&
+            PlayerOwner->GetPawn()->GetActorLocation().Y<-725)
+            UGameplayStatics::OpenLevel(this,TEXT("/Game/Maps/L_NegativeSpace"),true,S.Hall->Companion?TEXT("Follower"):TEXT(""));
+        return;
+    }
     if(auto* Puzzle=S.Reflection.Get())
     {
         Puzzle->Advance(Dt);
@@ -1096,6 +1336,27 @@ static bool WithinBlackLimit(const FTransferScene& S,const FProjectedHole& Candi
     return true;
 }
 
+static void GatherTransfers(const FTransferScene& S,bool Broken,TArray<FProjectedHole>& Candidates,bool& Over,bool& TooWide)
+{
+    const auto& Cam=S.Cam;
+    const auto& E=S.Edit;
+    for(int32 I=0;I<S.Marks.Num();++I)
+    {
+        const FMark& M=S.Marks[I];
+        const auto& Src=S.Faces[M.Face];
+        if(!S.Selected(M,Broken)) continue;
+        Poly Rim;
+        if(M.Slot) Rim=Projected(Cam,Src,S.SlotCorners);
+        else for(V Q:M.Rim) Rim.Add(Cam.Project(Src.World(Q)));
+        for(V& Q:Rim) Q=E.Apply(Q);
+        if(S.Timers[M.Origin].Scale*E.Scale>MaxZoom+1.e-6){Over=true;continue;}
+        FProjectedHole Candidate{I,E.Apply(Cam.Project(Src.World(M.Centre))),MoveTemp(Rim)};
+        if(M.Black && !WithinBlackLimit(S,Candidate,Broken)){TooWide=true;continue;}
+        Candidates.Add(MoveTemp(Candidate));
+    }
+
+}
+
 // Reproject the unmodified source pixels. The clipped grid limits perspective
 // interpolation error, and only a cropped texture survives after leaving edit mode.
 void ATransferHUD::Commit()
@@ -1125,19 +1386,7 @@ void ATransferHUD::Commit()
     S.Replaced.Reset();
     S.PrintScale=0;
     S.BindPrint=false;
-    for(int32 I=0;I<S.Marks.Num();++I)
-    {
-        const FMark& M=S.Marks[I];
-        const auto& Src=S.Faces[M.Face];
-        if(!S.Selected(M,Broken)) continue;
-        Poly Rim=Projected(Cam,Src,M.Slot?S.SlotCorners:M.Rim);
-        for(V& Q:Rim) Q=E.Apply(Q);
-        if(S.Timers[M.Origin].Scale*E.Scale>MaxZoom+1.e-6){Over=true;continue;}
-        FProjectedHole Candidate{I,E.Apply(Cam.Project(Src.World(M.Centre))),MoveTemp(Rim)};
-        if(M.Black && !WithinBlackLimit(S,Candidate,Broken)){TooWide=true;continue;}
-        Candidates.Add(MoveTemp(Candidate));
-    }
-
+    GatherTransfers(S,Broken,Candidates,Over,TooWide);
     auto Warning=[&](){S.Note(TooWide?TEXT("黑三角超出 40 cm，已撤回该物体。"):TEXT("超过累计 5 倍的物体已撤回。"));};
     // Exclude rejected wall prints from the sampled pixels in a mixed selection.
     // This second capture is only needed when another edit is still valid.
@@ -1506,6 +1755,11 @@ void ATransferHUD::Tick(float Dt)
         PlayerOwner->SetIgnoreMoveInput(false);
         UE_LOG(LogTemp,Display,TEXT("White recovery done %.3f"),S.WhiteTime);
     }
+    if(S.Dual && S.Dual->Scan>0)
+    {
+        S.Dual->Scan=FMath::Max(0.,S.Dual->Scan-FApp::GetDeltaTime());
+        if(!S.Dual->Scan) ResumeWorld();
+    }
     if(S.Editing && !UGameplayStatics::IsGamePaused(this)) ExitEdit(false);
     if((Portal || S.Hall) && PlayerOwner->GetCharacter() && HiddenBody.Get()!=PlayerOwner->GetCharacter())
     {
@@ -1561,8 +1815,122 @@ void ATransferHUD::Tick(float Dt)
     S.SnapHold=FMath::Max(0.f,S.SnapHold-UiDt);
     S.TransformPulse=FMath::Max(0.f,S.TransformPulse-UiDt);
 #if WITH_DEV_AUTOMATION_TESTS
-    if(S.Hall && FParse::Param(FCommandLine::Get(),TEXT("HallCheck")) && PlayerOwner->GetCharacter())
+#include "DualCheck.inl"
+    if(S.Phase && FParse::Param(FCommandLine::Get(),TEXT("PhaseCheck")) && PlayerOwner->GetCharacter())
     {
+        auto& P=*S.Phase;
+        auto* Ch=PlayerOwner->GetCharacter();
+        auto Key=[&](FKey K,EInputEvent Event=IE_Pressed){Handle(K,Event,0);};
+        auto Shot=[&](const TCHAR* Label){FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("P%d_%s.png"),P.Number,Label),false,false);};
+        auto Select=[&](){
+            if(!S.Editing) Key(EKeys::Tab);
+            V Lo=S.Cam.Size,Hi(0,0);
+            for(V Q:P.Pose)
+            {
+                V A=S.Cam.Project(P.World(Q));
+                Lo.X=FMath::Min(Lo.X,A.X);Lo.Y=FMath::Min(Lo.Y,A.Y);
+                Hi.X=FMath::Max(Hi.X,A.X);Hi.Y=FMath::Max(Hi.Y,A.Y);
+            }
+            S.Drawing=true;S.Anchor=Lo-V(16,16);Drag(Hi+V(16,16));S.Drawing=false;
+        };
+        auto Move=[&](){
+            V Offset(0,0);
+            for(int I=0;I<P.Pose.Num();++I)
+                Offset+=S.Cam.Project(P.World(P.Goal[I]))-S.Edit.Apply(S.Cam.Project(P.World(P.Pose[I])));
+            S.History.Add(S.Edit);
+            S.Moving=true;S.Anchor=V::ZeroVector;Drag(S.Edit.Dest+Offset/P.Pose.Num());S.Moving=false;
+            P.Preview(S.Cam,S.Edit);
+        };
+        switch(++TestFrame)
+        {
+            case 4:PlayerOwner->ConsoleCommand(TEXT("Input.-key W"));break;
+            case 34:
+                if(P.Number==1)
+                {
+                    const FVector Eye=PlayerOwner->PlayerCameraManager->GetCameraLocation();
+                    const double Yaw=PlayerOwner->PlayerCameraManager->GetCameraRotation().Yaw;
+                    UE_LOG(LogTemp,Display,TEXT("Aperture entry eye=%s yaw=%.1f gap=%.2f"),*Eye.ToString(),Yaw,P.Gap);
+                    ensureAlways(Eye.Y<-300 && Yaw>20. && P.Gap>P.ViewTolerance() && !P.Ready);
+                }
+                Shot(TEXT("Entry"));break;
+            case 36:
+                Ch->GetCharacterMovement()->StopMovementImmediately();
+                Ch->SetActorLocation(FVector(314,0,P.Number==3?331.15:98.15));
+                PlayerOwner->SetControlRotation(FRotator(P.Number==3?-24:0,0,0));break;
+            case 56:
+                Select();
+                if(P.Number==2)
+                {
+                    Key(EKeys::MouseScrollUp);ensureAlways(S.Edit.Scale==1);
+                    Key(EKeys::E);Key(EKeys::F);Move();ensureAlways(!P.Ready);
+                    Key(EKeys::Tab);ensureAlways(!P.Solved && P.Pose==P.Start);
+                }
+                else
+                {
+                    Key(EKeys::F);Key(EKeys::Tab);
+                    ensureAlways(!P.Solved && S.Entry.Seconds==Lifetime && P.Pose!=P.Start);
+                    AdvanceTimers(9.9f);ensureAlways(P.Pose!=P.Start);
+                    AdvanceTimers(.2f);ensureAlways(P.Pose==P.Start);
+                }
+                break;
+            case 62:Select();break;
+            case 82:Shot(TEXT("Select"));break;
+            case 85:
+                if(P.Number==2)
+                {
+                    Key(EKeys::Q);Key(EKeys::F);Move();ensureAlways(P.Ready);
+                    Key(EKeys::LeftControl);Key(EKeys::Z);Key(EKeys::LeftControl,IE_Released);
+                    ensureAlways(S.Edit.Actions==6);Key(EKeys::R);Select();
+                }
+                Key(EKeys::F);
+                for(int I=0;I<(P.Number==2?1:17);++I) Key(EKeys::E);
+                Move();
+                if(P.Number==1)
+                {
+                    ensureAlways(P.Ready);
+                    const V Aligned=S.Edit.Dest;
+                    auto OffsetPlate=[&](V Offset){
+                        S.Edit.Dest=Aligned+Offset*(S.Cam.Focal/S.Cam.Depth(P.World(V::ZeroVector)));
+                        P.Preview(S.Cam,S.Edit);
+                        UE_LOG(LogTemp,Display,TEXT("Aperture offset=%s score=%d ready=%d"),*Offset.ToString(),P.Score,P.Ready);
+                    };
+                    OffsetPlate(V(10,2));
+                    ensureAlways(P.Ready && P.Match==0);
+                    OffsetPlate(V(24,8));
+                    ensureAlways(!P.Ready && P.Score==79);
+                    OffsetPlate(V(24,6));
+                    ensureAlways(P.Ready && P.Score==80);
+                }
+                UE_LOG(LogTemp,Display,TEXT("Phase %d ready=%d selected=%d gap=%.2f score=%d matches=%d bot=%d eye=%s"),
+                    P.Number,P.Ready,P.Selected,P.Gap,P.Score,P.Match,S.Hall->Companion,*S.Cam.Eye.ToString());
+                break;
+            case 103:Shot(TEXT("Aligned"));break;
+            case 105:Key(EKeys::Tab);ensureAlways(P.Solved);break;
+            case 160:
+                ensureAlways(P.Progress==1);
+                Shot(TEXT("Open"));break;
+            case 168:
+                if(P.Number==3) Ch->SetActorLocation(FVector(805,0,10));
+                else Ch->SetActorLocation(FVector(942,-390,98));
+                PlayerOwner->SetControlRotation(FRotator::ZeroRotator);break;
+            case 174:
+                if(P.Number==3) ensureAlways(Ch->GetActorLocation().X<400);
+                PlayerOwner->SetControlRotation(FRotator::ZeroRotator);
+                PlayerOwner->ConsoleCommand(TEXT("Input.+key W"));break;
+            case 220:
+                ensureAlways(P.Number==3 && Ch->GetActorLocation().X>950);
+                Shot(TEXT("Walk"));break;
+            case 263:
+                PlayerOwner->ConsoleCommand(TEXT("Input.-key W"));
+                UE_LOG(LogTemp,Display,TEXT("Phase finish X=%.2f complete=%d"),Ch->GetActorLocation().X,P.Complete);
+                ensureAlways(P.Complete);Shot(TEXT("Finish"));
+                if(FParse::Param(FCommandLine::Get(),TEXT("DualCheck"))) PlayerOwner->ConsoleCommand(TEXT("Input.+key W"));
+                break;
+        }
+    }
+    if(S.Hall && !S.Phase && !S.Dual && FParse::Param(FCommandLine::Get(),TEXT("HallCheck")) && PlayerOwner->GetCharacter())
+    {
+        if(TestFrame==760 && FParse::Param(FCommandLine::Get(),TEXT("ExitAfterArtCheck"))) FPlatformMisc::RequestExit(false);
         auto& H=*S.Hall;
         auto* Ch=PlayerOwner->GetCharacter();
         auto Key=[&](FKey K,EInputEvent Event=IE_Pressed){Handle(K,Event,0.f);};
@@ -1641,7 +2009,17 @@ void ATransferHUD::Tick(float Dt)
                     break;
                 }
                 case 120:Shot(TEXT("HallHammer.png"));break;
-                case 210:Shot(TEXT("HallScrap.png"));break;
+                case 210:
+                    for(int I:{2,3})
+                    {
+                        const auto& G=H.Groups[I];
+                        ensureAlways(!G.Model->IsVisible() && G.Wreck->IsVisible() && G.Wreck->GetStaticMesh() &&
+                            G.Wreck->GetCollisionEnabled()==ECollisionEnabled::NoCollision);
+                    }
+                    Stand(1320,509,98,-36);break;
+                case 216:Shot(TEXT("RustWrench.png"));break;
+                case 217:Stand(1320,-420,98,-33);break;
+                case 224:Shot(TEXT("BrokenBot.png"));break;
                 case 225:
                     Stand(1370,-680,98,-10,180);
                     for(auto& B:H.Blocks) if(B.Foot.Y==-680)
@@ -1662,6 +2040,11 @@ void ATransferHUD::Tick(float Dt)
         }
         else
         {
+            if(TestFrame==742 && FParse::Param(FCommandLine::Get(),TEXT("PhaseCheck")))
+            {
+                Stand(H.RoadX()+1050,-675,98,0,-90);
+                Key(EKeys::LeftMouseButton); PlayerOwner->ConsoleCommand(TEXT("Input.+key W"));
+            }
             switch(TestFrame-(H.Guard?0:460))
             {
                 case 4:
@@ -1670,8 +2053,21 @@ void ATransferHUD::Tick(float Dt)
                     Stand(H.RoadX()+265,0);break;
                 case 26:Shot(TEXT("GuardDoor.png"));Key(EKeys::LeftMouseButton);Key(EKeys::RightMouseButton);ensureAlways(H.Swing==0);break;
                 case 40:Key(EKeys::LeftMouseButton,IE_Released);Key(EKeys::RightMouseButton);break;
-                case 55:ensureAlways(H.Broken);Shot(TEXT("GuardBreak.png"));break;
-                case 85:Stand(H.RoadX()+1050,-275,98,0,-90);break;
+                case 55:
+                    ensureAlways(H.Broken);Shot(TEXT("GuardBreak.png"));
+                    PlayerOwner->ConsoleCommand(TEXT("Input.+key W"));break;
+                case 98:
+                    PlayerOwner->ConsoleCommand(TEXT("Input.-key W"));
+                    UE_LOG(LogTemp,Display,TEXT("Hall walked through breach X %.1f"),Ch->GetActorLocation().X);
+                    ensureAlways(FMath::Abs(Ch->GetActorLocation().X-H.RoadX()-1050)<110);
+                    Ch->GetCharacterMovement()->StopMovementImmediately();
+                    PlayerOwner->SetControlRotation(FRotator(0,-90,0));break;
+                case 101:PlayerOwner->ConsoleCommand(TEXT("Input.+key W"));break;
+                case 119:
+                    PlayerOwner->ConsoleCommand(TEXT("Input.-key W"));
+                    UE_LOG(LogTemp,Display,TEXT("Hall turned left Y %.1f"),Ch->GetActorLocation().Y);
+                    ensureAlways(Ch->GetActorLocation().Y<-180);
+                    Shot(TEXT("GuardTurn.png"));break;
                 case 150:
                     UE_LOG(LogTemp,Display,TEXT("Shield reset %.1f broken %d bot %d"),Ch->GetActorLocation().Y,H.Broken,H.Companion);
                     ensureAlways(FMath::Abs(Ch->GetActorLocation().Y)<1);Stand(H.RoadX()+1050,-275,98,0,-90);Key(EKeys::LeftMouseButton);break;
@@ -1703,6 +2099,7 @@ void ATransferHUD::Tick(float Dt)
     {
         GuideAlpha=0;
         if(++TestFrame==60) FScreenshotRequest::RequestScreenshot(TEXT("T_LabArrival.png"),false,false);
+        if(TestFrame==85 && FParse::Param(FCommandLine::Get(),TEXT("ExitAfterArtCheck"))) FPlatformMisc::RequestExit(false);
     }
     if(S.Reflection && FParse::Param(FCommandLine::Get(),TEXT("ReflectionCheck"))) CheckReflection();
     if(!S.Hall && !S.Reflection && FParse::Param(FCommandLine::Get(),TEXT("LimitCheck"))) CheckLimits();
@@ -1726,6 +2123,8 @@ void ATransferHUD::Tick(float Dt)
         if(S.Cam.Size!=V(W,H)){ExitEdit(false);S.Note(TEXT("窗口尺寸已变化，请重新取景"));return;}
         float X,Y;
         if(PlayerOwner->GetMousePosition(X,Y)) Drag(V(X,Y));
+        if(S.Dual) S.Dual->Preview(S.Cam,S.Edit);
+        if(S.Phase) S.Phase->Preview(S.Cam,S.Edit);
         if(auto* Puzzle=S.Reflection.Get())
         {
             const auto& A=S.LastPreview;
@@ -1757,6 +2156,13 @@ void ATransferHUD::DrawHUD()
         const float A=S.WhiteAmount();
         DrawRect(FLinearColor(1.f,1.f,1.f,A),0,0,Canvas->SizeX,Canvas->SizeY);
         return;
+    }
+    if(S.Dual && S.Dual->Scan>0)
+    {
+        const float Front=Canvas->SizeY*(1.f-S.Dual->Scan/.45);
+        for(int I=0;I<24;++I)
+            DrawRect(FLinearColor(.02,.57,1.,.38*(1-I/24.)),0,Front-4*I,Canvas->SizeX,4);
+        DrawRect(FLinearColor(.3,1,1),0,Front,Canvas->SizeX,2);
     }
     if(!S.Editing) {DrawGlasses();return;}
     if(S.Hall || S.Reflection){DrawVisor();DrawGlasses();return;}
@@ -2057,6 +2463,12 @@ void ATransferHUD::CheckSequence()
             ensureAlways(Probe.CheckGlass(Full,{Under}).Fraction>.2998);
             const auto Boundary=Probe.CheckGlass(Full,{A,B});
             ensureAlways(Boundary.Passes() && FMath::IsNearlyEqual(Boundary.Fraction,.30,1.e-9));
+            // A U-shaped clipped hole renders a fan across the notch.
+            FProjectedHole Notch{0,V(70,140),{{60,60},{140,60},{140,140},{120,140},{120,80},{80,80},{80,140},{60,140}}};
+            const auto Fan=Probe.CheckGlass(Full,{Notch});
+            ensureAlways(Fan.Fraction>.4 && Fan.Fraction<=.64 && Fan.Passes());
+            ensureAlways(FMath::IsNearlyEqual(Fan.Fraction,Probe.CheckGlass(Full,{Notch,Notch}).Fraction,1.e-8));
+            UE_LOG(LogTemp,Display,TEXT("Transfer painted fan=%.6f"),Fan.Fraction);
             // A half-visible pane changes the denominator, not the required fraction.
             Probe.Cam.Size=V(100,200);
             Probe.Cam.Eye.Y=-50;
@@ -2375,6 +2787,7 @@ void ATransferHUD::DrawGlasses()
         ++TimerCount;
         if(!Remaining || Time<Remaining) Remaining=Time;
     };
+    if(S.Dual) for(auto& Band:S.Dual->Bands) Earliest(Band.Time);
     if(S.Hall) for(auto& B:S.Hall->Blocks) Earliest(B.Timer.Seconds);
     for(const FClock& Timer:S.Timers) Earliest(Timer.Seconds);
     for(const auto& Stamp:S.Stamps) if(!Stamp.Attached) Earliest(Stamp.Clock.Seconds);
@@ -2387,7 +2800,118 @@ void ATransferHUD::DrawGlasses()
         FString Title,Line1,Line2;
         const double PlayerX=PlayerOwner->PlayerCameraManager->GetCameraLocation().X;
         const bool Rotation=Door && Door->IsShattered() && S.Plug.IsValid() && PlayerX>2850;
-        if(S.Hall)
+        if(S.Dual)
+        {
+            const auto& P=*S.Dual;
+            Y=Height*.14f;
+            Plate(-14,-10,407,98);
+            Text(0,3,TEXT("P4"),13,Amber);
+            Stroke(48,3,48,70,.75f);
+            P.Status(Title,Line1,Line2,S.Editing);
+            Text(61,-2,Title,15,Bright,.98f,45);
+            Text(61,29,Line1,11,Bright);
+            Text(61,55,Line2,11,Blue);
+            if(S.Editing && P.Pick>=0 && !P.Ready)
+            {
+                DrawLine(P.Miss.X-6,P.Miss.Y,P.Miss.X+6,P.Miss.Y,Amber,2);
+                DrawLine(P.Miss.X,P.Miss.Y-6,P.Miss.X,P.Miss.Y+6,Amber,2);
+            }
+            if(!S.Editing && P.Stage>0 && P.Stage<5 && P.Stage!=2)
+            {
+                // The ground beacon is also visible above the floor at a distance.
+                const FVector Goal=P.Site()-FVector(0,0,133);
+                const bool Near=(P.Eye()-P.Site()).Size()<65;
+                if(!Near || (P.Aim()|P.Direction())<.996)
+                {
+                    FVector Target=Near?P.Eye()+P.Direction()*1000.:Goal;
+                    V Screen;
+                    if(PlayerOwner->ProjectWorldLocationToScreen(Target,Screen,true))
+                    {
+                        Screen.X=FMath::Clamp(Screen.X,25.*U,(Width-25.)*U);
+                        Screen.Y=FMath::Clamp(Screen.Y,25.*U,(Height-46.)*U);
+                        for(int I=0;I<4;++I)
+                        {
+                            V L=Screen+V(10,0).GetRotated(I*90.)*U,R=Screen+V(10,0).GetRotated((I+1)*90.)*U;
+                            DrawLine(L.X,L.Y,R.X,R.Y,Blue,2*U);
+                        }
+                    }
+                }
+            }
+            if(S.Hall->Companion && (P.Stage==1 || P.Stage==3))
+            {
+                X=Width-210;Y=Height*.22f;
+                Plate(-8,-6,184,163);
+                Text(4,3,P.Stage==1?TEXT("机器人   /   侧面"):TEXT("机器人   /   正面"),10,Blue);
+                for(const auto& Band:P.Bands)
+                {
+                    for(int J=0;J<Band.Show.Num();J+=4)
+                    {
+                        auto Other=[&](int K){
+                            FVector W=P.Point(Band.Show[J+K],Band.Key[J+K].X+Band.Preview);
+                            V Q=P.Project(W,P.Stage==1);
+                            Q.X=FMath::Clamp(Q.X,-371.,371.);Q.Y=FMath::Clamp(Q.Y,-288.,288.);
+                            return (V(X+82,Y+87)+Q*.213)*U;
+                        };
+                        V L=Other(0),R=Other(1);
+                        DrawLine(L.X,L.Y,R.X,R.Y,Band.Locked?Blue:Amber,1.3*U);
+                    }
+                }
+            }
+        }
+        else if(S.Phase)
+        {
+            const auto& P=*S.Phase;
+            Y=Height*.17f;
+            Plate(-14,-10,410,100);
+            Text(0,3,FString::Printf(TEXT("P%d"),P.Number),13,Amber);
+            Stroke(48,3,48,70,.75f);
+            Title=P.Number==1?TEXT("负空间拼图"):P.Number==2?TEXT("变换顺序"):TEXT("不可能的桥梁");
+            bool Circuit=P.Number==2;
+            Line1=Circuit?FString::Printf(TEXT("触点   %d / 3    每种变换限一次"),P.Match):
+                P.Number==1?FString::Printf(TEXT("钥匙孔留白  %d%%    最低 %d%%"),P.Score,P.AperturePassPercent):
+                P.Gap>P.ViewTolerance()?TEXT("低头寻找地面光标，观察接缝"):TEXT("视点已对齐，俯视断桥");
+            Line2=S.Editing?TEXT("完整框选琥珀色部件"):TEXT("Tab   冻结视野，编辑琥珀色部件");
+            if(P.Number==1 && P.Gap>P.ViewTolerance())
+                Line2=S.Editing?TEXT("视角未对齐，右键取消后移动"):TEXT("低头寻找地面光标，观察接缝");
+            if(S.Editing && P.Selected)
+            {
+                Line2=!P.Valid?TEXT("超出范围，调整位置"):P.Ready?TEXT("已接通   Tab 确认"):
+                    Circuit?FString::Printf(TEXT("平移 %d/1    旋转 %d/1    镜像 %d/1"),int(E.Actions&1),int((E.Actions>>1)&1),int((E.Actions>>2)&1)):
+                    P.Gap>P.ViewTolerance()?TEXT("视角未对齐，右键取消后移动"):TEXT("让部件与青色轮廓吻合");
+            }
+            if(!S.Editing && !P.Solved && P.Gap<=P.ViewTolerance())
+            {
+                const FVector Aim=PlayerOwner->PlayerCameraManager->GetCameraRotation().Vector();
+                if((Aim|P.N)<.998)
+                {
+                    const V Q=V(Width,Height)*.5;
+                    const FVector Dir=P.N;
+                    const FRotationMatrix ViewAxes(PlayerOwner->PlayerCameraManager->GetCameraRotation());
+                    V Offset(Dir|ViewAxes.GetUnitAxis(EAxis::Y),-(Dir|ViewAxes.GetUnitAxis(EAxis::Z)));
+                    Offset=Offset.GetSafeNormal()*FMath::Min(Height*.31,Offset.Size()*Width*.5/FMath::Max(.1,Aim|Dir));
+                    const V A=(Q+Offset)*U;
+                    DrawLine(A.X-5,A.Y,A.X+5,A.Y,Blue,1.5f);
+                    DrawLine(A.X,A.Y-5,A.X,A.Y+5,Blue,1.5f);
+                    Line2=TEXT("移动视角，将蓝色光标对准中心");
+                }
+            }
+            if(!P.Hint.IsEmpty() && !S.Editing) Line2=P.Hint;
+            if(P.Solved)
+            {
+                Line1=P.Complete?TEXT("桥梁已通过"):P.Number!=3?TEXT("出口已开启"):P.Progress<1?TEXT("桥面正在归位"):TEXT("桥面已锁定");
+                Line2=P.Number!=3?TEXT("从左侧出口进入下一关"):P.Complete?TEXT("穿过光门进入双重投影"):TEXT("沿桥面前往对岸");
+            }
+            Text(61,-2,Title,15,Bright,.98f,45);
+            Text(61,29,Line1,11,Bright);
+            Text(61,55,Line2,11,Blue);
+            if(S.Editing && !P.Ready && !P.Solved)
+            {
+                const V Q=S.Cam.Project(P.World(P.Error));
+                DrawLine(Q.X-6,Q.Y,Q.X+6,Q.Y,Amber,1.5f);
+                DrawLine(Q.X,Q.Y-6,Q.X,Q.Y+6,Amber,1.5f);
+            }
+        }
+        else if(S.Hall)
         {
             auto& H=*S.Hall;
             if(H.Companion) Y=Height*.16f-38;
@@ -2399,7 +2923,7 @@ void ATransferHUD::DrawGlasses()
                 Title=H.Broken?TEXT("防御通道"):TEXT("破门");
                 Line1=H.Broken?TEXT("左转后面朝弹幕，按住左键举盾"):TEXT("靠近门扇，瞄准后按右键挥锤");
                 if(PlayerOwner->GetPawn() && PlayerOwner->GetPawn()->GetActorLocation().Y<-707)
-                    Line1=TEXT("已通过弹幕");
+                    Line1=TEXT("已通过弹幕，走到尽头进入 P1");
             }
             else
             {
@@ -2544,6 +3068,21 @@ void ATransferHUD::DrawGlasses()
                 Stage==2?TEXT("左键拖动，完整框住墙上破洞。"):TEXT("滚轮放大，拖动洞心到玻璃上。");
             Line2=Stage==4?TEXT("W A S D  移动"):Stage==1?TEXT("Tab   进入图像编辑"):
                 FString::Printf(TEXT("覆盖可见玻璃 %d%% 以上，Tab 确认。"),RequiredPercent);
+            if(Stage==3 && !S.Drawing)
+            {
+                TArray<FProjectedHole> Preview;
+                bool Over=false,TooWide=false;
+                GatherTransfers(S,false,Preview,Over,TooWide);
+                Poly Selection=Box(E.Source-E.Half,E.Source+E.Half);
+                for(V& P:Selection) P=E.Apply(P);
+                const auto Check=S.CheckGlass(Selection,Preview);
+                if(Check.Touch)
+                {
+                    Title=Check.Passes()?TEXT("可击碎玻璃"):TEXT("覆盖玻璃");
+                    Line1=FString::Printf(TEXT("覆盖 %.1f%%  /  %d%%"),FMath::FloorToDouble(Check.Fraction*1000.+1.e-7)/10.,RequiredPercent);
+                    Line2=Check.Passes()?TEXT("按 Tab 确认碎门"):!Check.CenterInside?TEXT("将洞心移入可见玻璃"):TEXT("继续放大或调整位置");
+                }
+            }
             if(Stage!=4 && PlayerOwner->PlayerCameraManager->GetCameraRotation().Vector().X<-.65 && S.Marks.ContainsByPredicate([](const FMark& M){return M.Black && M.Face==3;}))
             {
                 Title=TEXT("黑色三角");
@@ -2608,9 +3147,14 @@ void ATransferHUD::DrawGlasses()
         Text(Left+46,36,Action,11,Bright,.94f);
     };
     MouseKey(0,EMouseHint::Left,TEXT("框选 / 拖动"));
-    MouseKey(186,EMouseHint::Wheel,TEXT("缩放"));
-    Key(325,40,TEXT("Q E"),TEXT("旋转"));
-    Key(447,26,TEXT("F"),TEXT("镜像"));
+    if(S.Dual || (S.Phase && S.Phase->Number==2)) Text(186,36,TEXT("缩放锁定"),11,Dim);
+    else MouseKey(186,EMouseHint::Wheel,TEXT("缩放"));
+    if(S.Dual && S.Dual->Stage==3) Text(325,36,TEXT("左右拖动  /  深度"),11,Blue);
+    else
+    {
+        Key(325,40,TEXT("Q E"),TEXT("旋转"));
+        Key(447,26,TEXT("F"),TEXT("镜像"));
+    }
     Key(559,78,TEXT("CTRL+Z"),TEXT("撤销"));
     Key(722,28,TEXT("R"),TEXT("复位"));
     MouseKey(841,EMouseHint::Right,TEXT("取消"));

@@ -1,4 +1,5 @@
 #include "TransferHUD.h"
+#include "TransferRotation.h"
 #include "GameFramework/GameModeBase.h"
 #include "UnrealClient.h"
 #include "InputKeyEventArgs.h"
@@ -39,16 +40,6 @@ namespace Transfer
 {
 using V = FVector2D;
 using Poly = TArray<V>;
-// Snap only on approach. A fresh press from a right angle always leaves it.
-static double TurnStep(double Angle,int Direction)
-{
-    const double Next=Angle+5.*Direction;
-    const double Target=FMath::RoundToDouble(Next/90.)*90.;
-    if(!FMath::IsNearlyZero(FMath::Fmod(Target,360.)) &&
-        FMath::Abs(Next-Target)<=5. && FMath::Abs(Next-Target)<FMath::Abs(Angle-Target))
-        return Target;
-    return Next;
-}
 struct FEdit
 {
     V Source=V::ZeroVector, Half=V::ZeroVector, Dest=V::ZeroVector;
@@ -1746,7 +1737,7 @@ void ATransferHUD::Tick(float Dt)
         {
             // Present one completely white frame before loading the next world.
             if(S.WhiteTime-Dt>=S.FadeIn)
-                UGameplayStatics::OpenLevel(this,TEXT("/Game/Maps/L_Reflection"),true,TEXT("WhiteArrival"));
+                UGameplayStatics::OpenLevel(this,TEXT("/Game/Maps/L_Circuit"),true,TEXT("WhiteArrival"));
             return;
         }
         if(S.WhiteTime+KINDA_SMALL_NUMBER<S.Recovery) return;
@@ -1789,7 +1780,7 @@ void ATransferHUD::Tick(float Dt)
             if(Ch && !S.Travelling && Ch->GetActorLocation().X>=3920.)
             {
                 S.Travelling=true;
-                UE_LOG(LogTemp,Display,TEXT("Reflection crossing at %.1f"),Ch->GetActorLocation().X);
+                UE_LOG(LogTemp,Display,TEXT("Circuit crossing at %.1f"),Ch->GetActorLocation().X);
                 if(Slider->Held()) Slider->Release();
                 PlayerOwner->SetIgnoreMoveInput(true);
                 PlayerOwner->SetIgnoreLookInput(true);
@@ -2101,6 +2092,14 @@ void ATransferHUD::Tick(float Dt)
         if(++TestFrame==60) FScreenshotRequest::RequestScreenshot(TEXT("T_LabArrival.png"),false,false);
         if(TestFrame==85 && FParse::Param(FCommandLine::Get(),TEXT("ExitAfterArtCheck"))) FPlatformMisc::RequestExit(false);
     }
+    if(S.Reflection && FParse::Param(FCommandLine::Get(),TEXT("CircuitRouteCheck")) && ++TestFrame==25)
+    {
+        ensureAlways(!PlayerOwner->IsMoveInputIgnored() && !PlayerOwner->IsLookInputIgnored());
+        FScreenshotRequest::RequestScreenshot(TEXT("CircuitNext.png"),false,false);
+        UE_LOG(LogTemp,Display,TEXT("CIRCUIT_ROUTE_COMPLETE"));
+    }
+    if(S.Reflection && TestFrame==35 && FParse::Param(FCommandLine::Get(),TEXT("CircuitRouteCheck")))
+        FPlatformMisc::RequestExit(false);
     if(S.Reflection && FParse::Param(FCommandLine::Get(),TEXT("ReflectionCheck"))) CheckReflection();
     if(!S.Hall && !S.Reflection && FParse::Param(FCommandLine::Get(),TEXT("LimitCheck"))) CheckLimits();
     if(Door && FParse::Param(FCommandLine::Get(),TEXT("TransferCheck"))) CheckSequence();
@@ -3650,7 +3649,7 @@ void ATransferHUD::CheckRotation()
         case 1040:
             Up();PlayerOwner->SetControlRotation(FRotator::ZeroRotator);break;
         case 1050: PlayerOwner->ConsoleCommand(TEXT("Input.+key W"));break;
-        case 1110: ensureAlwaysMsgf(S.Travelling,TEXT("Player did not reach Reflection"));break;
+        case 1110: ensureAlwaysMsgf(S.Travelling,TEXT("Player did not reach Circuit"));break;
     }
 }
 #endif

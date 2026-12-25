@@ -3,6 +3,8 @@
 
 #include "CorridorPlayerController.h"
 #include "TransferHUD.h"
+#include "CircuitPreviewHUD.h"
+#include "MotionLiftHUD.h"
 #include "LabGlassDoor.h"
 #include "IntroPortal.h"
 #include "EngineUtils.h"
@@ -24,6 +26,17 @@ ACorridorPlayerController::ACorridorPlayerController()
 void ACorridorPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
+    if (IsLocalPlayerController() && GetWorld()->GetMapName().EndsWith(TEXT("L_MotionLift")))
+    {
+        ClientSetHUD(AMotionLiftHUD::StaticClass());
+        return;
+    }
+    if (IsLocalPlayerController() && (GetWorld()->GetMapName().EndsWith(TEXT("L_CircuitPreview")) ||
+        GetWorld()->GetMapName().EndsWith(TEXT("L_Circuit"))))
+    {
+        ClientSetHUD(ACircuitPreviewHUD::StaticClass());
+        return;
+    }
     if (IsLocalPlayerController() && (GetWorld()->GetMapName().EndsWith(TEXT("L_Reflection")) || GetWorld()->GetMapName().EndsWith(TEXT("L_Hall")) || GetWorld()->GetMapName().EndsWith(TEXT("L_NegativeSpace")) || GetWorld()->GetMapName().EndsWith(TEXT("L_Sequence")) || GetWorld()->GetMapName().EndsWith(TEXT("L_ImpossibleBridge")) || GetWorld()->GetMapName().EndsWith(TEXT("L_DualProjection")) || GetWorld()->GetMapName().EndsWith(TEXT("L_Guard")) || TActorIterator<ALabGlassDoor>(GetWorld()) || TActorIterator<AIntroPortal>(GetWorld())))
     {
         ClientSetHUD(ATransferHUD::StaticClass());
@@ -86,6 +99,22 @@ bool ACorridorPlayerController::ShouldUseTouchControls() const
 
 bool ACorridorPlayerController::InputKey(const FInputKeyEventArgs& Params)
 {
+#if WITH_DEV_AUTOMATION_TESTS
+    // Offscreen route playback supplies its own key events. Physical input
+    // from the desktop otherwise moves the pawn between scripted shots.
+    static const bool bRoutePlayback=(FParse::Param(FCommandLine::Get(),TEXT("CircuitRouteCheck")) ||
+        FParse::Param(FCommandLine::Get(),TEXT("LiftCheck"))) &&
+        FParse::Param(FCommandLine::Get(),TEXT("RenderOffscreen"));
+    if (bRoutePlayback && Params.Viewport && !Params.IsSimulatedInput()) return true;
+#endif
+    if (auto* Lift = Cast<AMotionLiftHUD>(GetHUD()))
+    {
+        if (Lift->Handle(Params.Key,Params.Event)) return true;
+    }
+    if (auto* Preview = Cast<ACircuitPreviewHUD>(GetHUD()))
+    {
+        if (Preview->Handle(Params.Key, Params.Event)) return true;
+    }
     if (ATransferHUD* Editor = Cast<ATransferHUD>(GetHUD()))
     {
         if (Editor->Handle(Params.Key, Params.Event, Params.Event==IE_Axis?Params.AmountDepressed:0.f)) return true;

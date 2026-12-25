@@ -21,7 +21,7 @@ public class Corridor : ModuleRules
 			"Slate", "SlateCore", "ProceduralMeshComponent"
 		});
 
-		PrivateDependencyModuleNames.AddRange(new string[] { "RenderCore" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "RenderCore", "Eigen" });
 
 		PublicIncludePaths.Add("Corridor");
 	}

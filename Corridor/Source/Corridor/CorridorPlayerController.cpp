@@ -5,6 +5,8 @@
 #include "TransferHUD.h"
 #include "CircuitPreviewHUD.h"
 #include "MotionLiftHUD.h"
+#include "HoseObstacleHUD.h"
+#include "RotationCenterHUD.h"
 #include "LabGlassDoor.h"
 #include "IntroPortal.h"
 #include "EngineUtils.h"
@@ -29,6 +31,16 @@ void ACorridorPlayerController::BeginPlay()
     if (IsLocalPlayerController() && GetWorld()->GetMapName().EndsWith(TEXT("L_MotionLift")))
     {
         ClientSetHUD(AMotionLiftHUD::StaticClass());
+        return;
+    }
+    if (IsLocalPlayerController() && GetWorld()->GetMapName().EndsWith(TEXT("L_HoseObstacle")))
+    {
+        ClientSetHUD(AHoseObstacleHUD::StaticClass());
+        return;
+    }
+    if (IsLocalPlayerController() && GetWorld()->GetMapName().EndsWith(TEXT("L_RotationCenter")))
+    {
+        ClientSetHUD(ARotationCenterHUD::StaticClass());
         return;
     }
     if (IsLocalPlayerController() && (GetWorld()->GetMapName().EndsWith(TEXT("L_CircuitPreview")) ||
@@ -114,6 +126,14 @@ bool ACorridorPlayerController::InputKey(const FInputKeyEventArgs& Params)
     if (auto* Preview = Cast<ACircuitPreviewHUD>(GetHUD()))
     {
         if (Preview->Handle(Params.Key, Params.Event)) return true;
+    }
+    if (auto* Hose = Cast<AHoseObstacleHUD>(GetHUD()))
+    {
+        if (Hose->Handle(Params.Key, Params.Event)) return true;
+    }
+    if (auto* Rotation = Cast<ARotationCenterHUD>(GetHUD()))
+    {
+        if (Rotation->Handle(Params.Key, Params.Event)) return true;
     }
     if (ATransferHUD* Editor = Cast<ATransferHUD>(GetHUD()))
     {

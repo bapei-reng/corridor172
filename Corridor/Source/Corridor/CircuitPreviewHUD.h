@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/HUD.h"
 #include "CircuitContacts.h"
+#include "QuietGuide.inl"
 #include "CircuitPreviewHUD.generated.h"
 
 class UProceduralMeshComponent;
@@ -21,6 +22,7 @@ public:
     bool Handle(FKey Key, EInputEvent Event);
 
 private:
+    FQuietGuide Guide;
     UPROPERTY(Transient) TObjectPtr<UTexture2D> Source;
     UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> Warp;
     UPROPERTY() TObjectPtr<UMaterialInterface> WarpBase;
@@ -57,6 +59,7 @@ private:
     using FDepths = TStaticArray<double,4>;
     FDepths Lift{0.,0.,0.,0.};
     struct FHistoryEntry { Circuit::FQuad Quad; FDepths Heights; };
+    FHistoryEntry InitialFrame{};
     TArray<FHistoryEntry> History;
     bool bLooking=false, bFrameDirty=false, bDepthAdjusted=false;
     float VisorAge=0;

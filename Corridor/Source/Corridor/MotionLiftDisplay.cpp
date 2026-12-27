@@ -19,6 +19,7 @@ void AMotionLiftHUD::DrawHUD()
     if (FParse::Param(FCommandLine::Get(),TEXT("LiftCheck"))) CheckLift();
 #endif
     DrawEdit(U);
+    Guide.Draw(Canvas,Face.Get(),bEdit);
 }
 
 void AMotionLiftHUD::DrawEdit(double U)
@@ -48,7 +49,7 @@ void AMotionLiftHUD::DrawEdit(double U)
     {
         if (bPlaced && PlatformStroke.SizeSquared()>1.)
         {
-            const FVector AWorld=Deck->GetActorLocation()+FVector(0,0,22);
+            const FVector AWorld=CycleOrigin+FVector(0,0,22);
             const FVector BWorld=AWorld+PlatformStroke;
             V A,B;
             if (PlayerOwner->ProjectWorldLocationToScreen(AWorld,A) &&
@@ -66,14 +67,16 @@ void AMotionLiftHUD::DrawEdit(double U)
         DrawRect(Ink,P.X,P.Y,261*U,43*U);
         DrawRect(Ice,P.X,P.Y,3*U,43*U);
         Text(P+V(37,21)*U,TEXT("A1"),15,Gold);
-        Text(P+V(159,21)*U,bComplete?TEXT("PLATFORM PASSED"):bDocked?TEXT("GATE OPEN"):TEXT("轨迹转移   /   Tab 取景"),14,White);
+        Text(P+V(159,21)*U,bComplete?TEXT("通行完成"):bDocked?TEXT("闸门已开启"):
+            TransferStage==0?TEXT("轨迹转移  0 / 2"):TransferStage==1?TEXT("轨迹转移  1 / 2"):TEXT("等待对接"),14,White);
+        if (FPlatformTime::Seconds()<MessageEnd) Text({W*.5,H*.75},Message,15,Gold);
         return;
     }
     float X,Y;
     if (bDrawing && PlayerOwner->GetMousePosition(X,Y)) Selection.End=V(X,Y);
     const FVector Base=Origin(), Delta=Preview();
     const FVector Side=bPlan?FVector::RightVector:
-        (PlaneNormal.Equals(FVector::RightVector)?FVector::ForwardVector:FVector::RightVector);
+        (FMath::Abs(PlaneNormal.Y)>.5?FVector::ForwardVector:FVector::RightVector);
     const FVector Other=bPlan?FVector::ForwardVector:FVector::UpVector;
     const FLinearColor Grid(.1f,.69f,.97f,.21f);
     if (bInPlane)
@@ -112,7 +115,10 @@ void AMotionLiftHUD::DrawEdit(double U)
     Track(SourceOrigin,SourceStroke,FLinearColor(.7f,.82f,.9f,.34f),false);
     Track(Base,Delta,bInPlane?(Selection.Selected?Ice:Gold):White,true);
     if (bPlaced && PlatformStroke.Size()>1.)
-        Track(Deck->GetActorLocation()+FVector(0,0,22),PlatformStroke,FLinearColor(1.f,.46f,.04f,.38f),false);
+        Track(CycleOrigin+FVector(0,0,22),PlatformStroke,FLinearColor(1.f,.46f,.04f,.38f),false);
+    FVector Travel;
+    if (bInPlane && Selection.Selected && !bDragging && !PlanTransfer(Travel))
+        Track(Deck->GetActorLocation()+FVector(0,0,22),Travel,Gold,false);
     Segment(Dock+FVector(0,0,22),Dock+FVector(0,0,22)+FVector(80,0,0),Gold,1.);
     if (bDrawing || Selection.Selected)
     {
@@ -134,11 +140,11 @@ void AMotionLiftHUD::DrawEdit(double U)
     Text({Left+124*U,Top+22*U},bPlan?TEXT("俯视   /   水平面"):TEXT("正视   /   竖直面"),14,Ice);
     const bool bPlatformTrack=bPlaced && TransferStage>0;
     const TCHAR* TrackName=bPlatformTrack?TEXT("承载台轨迹"):TEXT("电梯轨迹");
-    const TCHAR* AxisName=bPlatformTrack?(TransferStage>=2?TEXT("前后轴"):TEXT("左右轴")):TEXT("参考轨迹");
+    const TCHAR* AxisName=bPlatformTrack?TEXT("前后轴"):TEXT("左右轴");
     Text({W*.5,Top+22*U},FString::Printf(TEXT("%s  %s  %+.0f°       长度  %.1f m"),TrackName,AxisName,Selection.Angle,Preview().Size()/100.),15,White);
     Text({Left+1110*U,Top+22*U},Selection.Selected?(bDragging?TEXT("正在拖到承载台"):TEXT("轨迹已选中")):TEXT("时间冻结"),14,Ice);
     const TCHAR* Keys[]={TEXT("左键"),TEXT("Q / E"),TEXT("Ctrl + Z"),TEXT("R"),TEXT("右键"),TEXT("Tab")};
-    const TCHAR* Ops[]={bPlatformTrack?TEXT("框选 / 拖动轨迹"):TEXT("框选 / 拖到承载台"),TEXT("旋转"),TEXT("撤销"),TEXT("复位"),TEXT("取消"),bPlatformTrack?TEXT("确认承载台路径"):TEXT("确认交给承载台")};
+    const TCHAR* Ops[]={TEXT("框选 / 拖动"),TEXT("旋转"),TEXT("撤销"),TEXT("复位"),TEXT("取消"),TEXT("提交轨迹")};
     for (int I=0;I<6;++I)
     {
         const V At(Left+(64+I*210)*U,Top+57*U);
@@ -183,13 +189,75 @@ void AMotionLiftHUD::CheckLift()
         Selection.Origin=TrackOrigin;
     };
     auto Rotate=[&](FKey K,int Count){for (int I=0;I<Count;++I) Key(K);};
+    auto DragTo=[&](FVector Desired)
+    {
+        FVector2D From,To;
+        const FBox2D Screen(FVector2D::ZeroVector,FrameSize);
+        if (!ensureAlways(Selection.Selected && bInPlane &&
+            PlayerOwner->ProjectWorldLocationToScreen(Origin(),From) &&
+            PlayerOwner->ProjectWorldLocationToScreen(Desired,To) &&
+            Screen.IsInside(From) && Screen.IsInside(To))) return;
+        if (!ensureAlways(BeginDrag(FVector2D(FIntPoint(FMath::RoundToInt(From.X),FMath::RoundToInt(From.Y)))))) return;
+        FinishDrag(FVector2D(FIntPoint(FMath::RoundToInt(To.X),FMath::RoundToInt(To.Y))));
+        FVector Travel;
+        const TCHAR* Issue=PlanTransfer(Travel);
+        UE_LOG(LogTemp,Display,TEXT("LIFT_DRAG axis=%d from=%s to=%s origin=%s result=%s"),
+            TransferStage,*From.ToString(),*To.ToString(),*Origin().ToString(),Issue?Issue:TEXT("OK"));
+        ensureAlways(!Issue);
+    };
     if (TestFrame%30==0)
         UE_LOG(LogTemp,Display,TEXT("LiftCheck %d rider %s platform %s elevator %s"),TestFrame,
             *Ch->GetActorLocation().ToString(),*Deck->GetActorLocation().ToString(),*Elevator->GetActorLocation().ToString());
     if (TestFrame>555 && bDocked && !bComplete) Ch->AddMovementInput(FVector::ForwardVector);
     switch (TestFrame)
     {
+    case 15:
+        Key(EKeys::Tab); Key(EKeys::Tab);
+        ensureAlways(Guide.Attempts.IsEmpty());
+        for (int N=1;N<=3;++N)
+        {
+            Key(EKeys::Tab);
+            bInPlane=true; Select();
+            Key(EKeys::Tab);
+            ensureAlways(Guide.Count(EAttempt::LiftAcross)==N && bool(Guide.Line)==(N==3));
+        }
+        break;
     case 23: Shot(TEXT("LiftRoom.png")); break;
+    case 24:
+        Ch->SetActorLocation(FVector(300,-1060,98));
+        PlayerOwner->SetControlRotation(FRotator(8,90,0));
+        break;
+    case 28:
+    {
+        Key(EKeys::Tab);
+        StartBox({2,2});FinishBox(FrameSize-FVector2D(2,2));
+        ensureAlways(bInPlane && Selection.Selected);
+        FVector2D P,Horizon;
+        const FVector Cam=PlayerOwner->PlayerCameraManager->GetCameraLocation();
+        ensureAlways(PlayerOwner->ProjectWorldLocationToScreen(Origin(),P));
+        ensureAlways(PlayerOwner->ProjectWorldLocationToScreen(Cam+FVector(-220,500,0),Horizon));
+        for(int N=0;N<2;++N)
+        {
+            ensureAlways(BeginDrag(P));
+            if(N==0) {Key(EKeys::R);ensureAlways(!Selection.Selected);}
+            else {Key(EKeys::LeftControl);Key(EKeys::Z);Handle(EKeys::LeftControl,IE_Released);}
+            FinishDrag(P+FVector2D(140,0));
+            ensureAlways(!bDragging && Origin().Equals(SourceOrigin));
+            if(N==0) Undo();
+            ensureAlways(Selection.Selected);
+        }
+        Rotate(EKeys::E,17);
+        ensureAlways(BeginDrag(P));
+        FinishDrag({FMath::RoundToDouble(Horizon.X),FMath::CeilToDouble(Horizon.Y)+2.});
+        ensureAlways(Origin().Equals(SourceOrigin) && !bDragging);
+        Key(EKeys::Tab);
+        ensureAlways(!bPlaced && TransferStage==0 && PlatformStroke.IsNearlyZero());
+        Key(EKeys::Tab);Select();Rotate(EKeys::E,2);Key(EKeys::Tab);
+        ensureAlways(!bPlaced && TransferStage==0 && Deck->GetActorLocation().Equals(Home));
+        UE_LOG(LogTemp,Display,TEXT("LIFT_REJECT drift=%.3f stage=%d travel=%.3f"),
+            (Origin()-SourceOrigin).Size(),TransferStage,PlatformStroke.Size());
+        break;
+    }
     case 30:
         Ch->SetActorLocation(FVector(450,-1000,98));
         PlayerOwner->SetControlRotation(FRotator(9,90,0));
@@ -210,37 +278,49 @@ void AMotionLiftHUD::CheckLift()
         Shot(TEXT("LiftFront.png")); break;
     case 43:
         Key(EKeys::RightMouseButton);
-        ensureAlways(Stroke.Equals(SourceStroke));
+        ensureAlways(Stroke.Equals(SourceStroke) && Guide.Count(EAttempt::LiftAcross)==5);
+        Ch->SetActorLocation(FVector(300,-1110,98));
+        PlayerOwner->SetControlRotation(FRotator(6,62,0));
         break;
     case 45:
         Key(EKeys::Tab);
-        PlaneNormal=FVector::RightVector;
-        bPlan=false;
-        bInPlane=true;
-        Select(); Rotate(EKeys::E,18);
-        TrackOrigin=FVector(Dock.X-420.,Deck->GetActorLocation().Y,Deck->GetActorLocation().Z+22.);
-        Selection.Origin=TrackOrigin;
+        StartBox({2,2});FinishBox(FrameSize-FVector2D(2,2));
+        Rotate(EKeys::Q,17);
+        DragTo(FVector(Dock.X-420.,Home.Y,Home.Z+22.));
+        Shot(TEXT("LiftAcrossPreview.png"));
+        break;
+    case 46:
         Key(EKeys::Tab);
         break;
     case 60:
+        ensureAlways(!Guide.Line && Guide.Count(EAttempt::LiftAcross)==0);
         ensureAlways(bPlaced && TransferStage==1 && FMath::Abs(PlatformStroke.Y)<.01 &&
             FMath::Abs(PlatformStroke.X)>500.);
         break;
     case 70: Shot(TEXT("LiftTransfer.png")); break;
     case 260:
-        // The first transfer is complete. The same track is now edited from
-        // the raised overlook in a top view for the front/back transfer.
-        Ch->SetActorLocation(Deck->GetActorLocation()+FVector(0,0,98));
+        // Look down from the deck. Use the actual projection and mouse hit test.
+        Ch->SetActorLocation(Deck->GetActorLocation()+FVector(-30,-72,116));
         if (UPrimitiveComponent* PlatformBase=Deck->FindComponentByClass<UPrimitiveComponent>())
-            Ch->SetBase(PlatformBase);
-        PlayerOwner->SetControlRotation(FRotator(-75,90,0));
+        {
+            FMovementBaseInterfaceData BaseData(PlatformBase);
+            Ch->SetBase(&BaseData);
+        }
+        PlayerOwner->SetControlRotation(FRotator(-40,40,0));
+        break;
+    case 265:
         Key(EKeys::Tab);
-        PlaneNormal=FVector::UpVector;
-        bPlan=true;
-        bInPlane=true;
-        Select(); Rotate(EKeys::E,18);
-        TrackOrigin=FVector(Deck->GetActorLocation().X,Dock.Y-PlatformStroke.Size(),Deck->GetActorLocation().Z+22.);
-        Selection.Origin=TrackOrigin;
+        StartBox({2,2});FinishBox(FrameSize-FVector2D(2,2));
+        ensureAlways(Selection.Selected && bPlan);
+        Key(EKeys::Tab);
+        ensureAlways(TransferStage==1 && PlatformStroke.Y==0. && Guide.Count(EAttempt::LiftForward)==1);
+        Key(EKeys::Tab);
+        StartBox({2,2});FinishBox(FrameSize-FVector2D(2,2));
+        Rotate(EKeys::E,17);
+        DragTo(FVector(Deck->GetActorLocation().X,Dock.Y-PlatformStroke.Size(),Home.Z+22.));
+        Shot(TEXT("LiftForwardPreview.png"));
+        break;
+    case 266:
         Key(EKeys::Tab);
         break;
     case 275:
@@ -250,7 +330,10 @@ void AMotionLiftHUD::CheckLift()
     case 300:
         Ch->SetActorLocation(Deck->GetActorLocation()+FVector(0,0,98));
         if (UPrimitiveComponent* PlatformBase=Deck->FindComponentByClass<UPrimitiveComponent>())
-            Ch->SetBase(PlatformBase);
+        {
+            FMovementBaseInterfaceData BaseData(PlatformBase);
+            Ch->SetBase(&BaseData);
+        }
         break;
     case 320: Shot(TEXT("LiftRide.png")); break;
     case 500:

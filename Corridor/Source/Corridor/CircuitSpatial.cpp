@@ -375,16 +375,14 @@ void ACircuitPreviewHUD::DrawCalibration()
         DrawRect(Contacts.Pass(I)?Green:Blue,99*U,(Row-2)*U,65*U*Contacts.IoU[I],4*U);
         Label(V(197,Row)*U,FString::Printf(TEXT("%d%%"),int32(Contacts.IoU[I]*100)),13,Tint);
     }
-    FString Hint=TEXT("把 A、B、C、D 拖到板的四角，让光环套住橙色触点");
+    FString Hint=FString::Printf(TEXT("触点  %d / 3    阈值  %.0f%%"),Contacts.Matches(),Circuit::RequiredIoU*100.);
     if (SuccessTime>0) Hint=TEXT("三个触点已对齐，正在通电");
-    else if (bRejected) Hint=TEXT("边线不能交叉，请把角点往回拖");
-    else if (Visible<4) Hint=TEXT("移动或转动视角，找到电路板的四角");
-    else if (Active!=INDEX_NONE) Hint=FString::Printf(TEXT("正在拖动 %c    离板 %.0f cm    %s"),'A'+Active,Lift[Active],
-        bDepthAdjusted?TEXT("松开左键保留深度"):TEXT("松开左键贴合板面"));
-    else if (Contacts.Connected() && !Seated()) Hint=TEXT("将滚轮向上滚动，让悬空的角点贴合板面");
-    else if (bGuides) Hint=TEXT("沿两条虚线找到被挡住的 B 角，每个触点需达到 70%");
+    else if (bRejected) Hint=TEXT("边线交叉了，请移开角点");
+    else if (Visible<4) Hint=FString::Printf(TEXT("可见角点  %d / 4"),Visible);
+    else if (Active!=INDEX_NONE) Hint=FString::Printf(TEXT("%c    离板 %.0f cm"),'A'+Active,Lift[Active]);
+    else if (Contacts.Connected() && !Seated()) Hint=TEXT("触点  3 / 3    角点还没贴到板上");
     const double Mid=W*.5;
     DrawRect(Ink,Mid-390*U,H-104*U,780*U,72*U);
     Label({Mid,H-82*U},Hint,15,SuccessTime>0?Green:White);
-    Label({Mid,H-52*U},TEXT("左键 拖拽    滚轮 调深度    WASD 移动    右键 转头    空格 辅助线    Ctrl+Z 撤销    R 重置    Tab 退出"),12,Blue);
+    Label({Mid,H-52*U},TEXT("左键 拖动   滚轮 调深度   WASD 移动   右键 转头   空格 辅助线   Ctrl+Z 撤销   R 重置   Esc 取消   Tab 提交"),12,Blue);
 }

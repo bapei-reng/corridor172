@@ -21,7 +21,7 @@ struct FDualProjection
     TArray<AActor*> Cover;
     AActor *Gate=nullptr,*Lock=nullptr;
     FVector LockBase;
-    int Stage=0,Pick=-1,Count=0,Score=0;
+    int Stage=0,Pick=-1,Framed=-1,Count=0,Score=0;
     bool Ready=false,Complete=false,Charged=false;
     double Pulse=0,Merge=0,ShellTime=0,Scan=0;
     FString Note;
@@ -155,9 +155,9 @@ struct FDualProjection
         }
         T.Upload(Metal);
     }
-    void Init(APlayerController* Owner,UMaterialInterface* Ink,FHallStage* H)
+    void Init(APlayerController* Owner,UMaterialInterface* Ink,FHallStage* Equipment)
     {
-        PC=Owner;Gear=H;
+        PC=Owner;Gear=Equipment;
         auto* Root=PC->GetWorld()->SpawnActor<AActor>();
         Metal=Layer(Root,Ink);Guide=Layer(Root,Ink);Light=Layer(Root,Ink);
         for(TActorIterator<AActor> It(PC->GetWorld());It;++It)
@@ -224,7 +224,7 @@ struct FDualProjection
         Cached=true;Last=E;
         const bool SideView=Stage==3;
         int N=0;
-        Pick=-1;Score=0;Ready=false;
+        Pick=Framed=-1;Score=0;Ready=false;
         for(int I=0;I<3;++I)
         {
             auto& M=Bands[I];
@@ -238,7 +238,8 @@ struct FDualProjection
             }
             if(All){++N;Pick=I;}
         }
-        if(N!=1){Pick=-1;Note=N>1?TEXT("一次只框选一块"):TEXT("完整框选一块琥珀色碎片");Render();return;}
+        if(N!=1){Pick=-1;Note=N>1?TEXT("选区重叠"):TEXT("未选中");Render();return;}
+        Framed=Pick;
         auto& M=Bands[Pick];
         if(SideView)
             M.Preview=FMath::Clamp(M.Depth+(E.Dest.X-E.Source.X)*D/Cam.Focal,-320.,320.);
@@ -254,7 +255,7 @@ struct FDualProjection
             if(FMath::Abs(Q.X)>780 || FMath::Abs(Q.Y)>390){Pick=-1;break;}
             M.Show[J]=Q;
         }
-        if(Pick<0){M.Show=M.Pose;Note=TEXT("超出范围，调整位置");Render();return;}
+        if(Pick<0){M.Show=M.Pose;Note=TEXT("超出范围");Render();return;}
         double MaxGap=0;
         for(int J=0;J<M.Show.Num();++J)
         {
@@ -269,12 +270,18 @@ struct FDualProjection
         if(!SideView) for(int J=0;J<M.Show.Num();++J) Fit=FMath::Max(Fit,(M.Show[J]-M.Gear[J]).Size());
         Ready=Fit<=19 && MaxGap<=30;
         Score=Ready?100:FMath::Clamp(FMath::RoundToInt(100.-FMath::Max(Fit,MaxGap)*.42),0,99);
-        Note=Ready?TEXT("已对齐   Tab 锁定碎片"):FString::Printf(TEXT("轮廓匹配  %d%%   检查标记处"),Score);
+        Note=Ready?TEXT("已对齐"):FString::Printf(TEXT("匹配 %d%%"),Score);
         Render();
     }
     void Commit(const FView& Cam,const FEdit& E,bool Apply)
     {
         Preview(Cam,E);
+        if(Apply && Framed>=0)
+        {
+            const EAttempt Step=Stage==1?EAttempt::Front:EAttempt::Depth;
+            if(Ready) Gear->Guide.Pass(Step,Framed);
+            else Gear->Guide.Miss(Step,Framed);
+        }
         if(Apply && Pick>=0)
         {
             FBand& M=Bands[Pick];
@@ -344,8 +351,16 @@ struct FDualProjection
     }
     bool ConsumeTab()
     {
-        if(Stage==1 || Stage==3) {Cached=false;return !AtView();}
-        if(Stage==4 && MergeView()){Stage=5;Merge=0;UE_LOG(LogTemp,Display,TEXT("Dual merged")); }
+        if(Stage==1 || Stage==3)
+        {
+            Cached=false;
+            const EAttempt Step=Stage==1?EAttempt::Front:EAttempt::Depth;
+            if(!AtView()){Gear->Guide.Miss(Step,3);return true;}
+            Gear->Guide.Pass(Step,3);
+            return false;
+        }
+        if(Stage==4 && !MergeView()){Gear->Guide.Miss(EAttempt::Merge);return true;}
+        if(Stage==4){Gear->Guide.Pass(EAttempt::Merge);Stage=5;Merge=0;UE_LOG(LogTemp,Display,TEXT("Dual merged")); }
         return true;
     }
     void Advance(float Dt,double PreviousSwing)
@@ -368,9 +383,11 @@ struct FDualProjection
                 && Cover.Contains(Hit.GetActor()))
             {
                 for(auto* Part:Cover) Part->SetActorEnableCollision(false);
+                Gear->Guide.Pass(EAttempt::Shell);
                 Stage=1;Light->ClearAllMeshSections();Contours();
                 UE_LOG(LogTemp,Display,TEXT("Dual shell broken"));
             }
+            else Gear->Guide.Miss(EAttempt::Shell);
         }
         if(Stage>0 && ShellTime<1)
         {
@@ -410,11 +427,13 @@ struct FDualProjection
                 {
                     if(Gear->Blocking && Gear->Raise>.82 && (Aim()|(Emitter-Eye()).GetSafeNormal())>.70)
                     {
+                        Gear->Guide.Pass(EAttempt::Beam);
                         Stage=3;Contours();Render();
                         UE_LOG(LogTemp,Display,TEXT("Dual shield deflected"));
                     }
                     else
                     {
+                        Gear->Guide.Miss(EAttempt::Beam);
                         Ch->GetCharacterMovement()->StopMovementImmediately();
                         Ch->SetActorLocation(FVector(600,-1050,99),false,nullptr,ETeleportType::TeleportPhysics);
                         PC->SetControlRotation(FRotator::ZeroRotator);
@@ -446,30 +465,12 @@ struct FDualProjection
             if(Merge>=2.9 && P.X>2780 && FMath::Abs(P.Y)<155) Complete=true;
         }
     }
-    void Status(FString& Title,FString& L1,FString& L2,bool Editing) const
+    FString Progress(bool Editing) const
     {
-        if(Stage==0){Title=TEXT("解除外壳");L1=TEXT("靠近入口的机械护板");L2=TEXT("右键挥锤击碎外壳");return;}
-        if(Stage==2)
-        {
-            Title=TEXT("防御光束");L1=TEXT("沿左侧光带到路口，向右转");
-            L2=Pulse>0?TEXT("面向发射器，按住左键举盾"):TEXT("举盾挡住光束，关闭发射器");return;
-        }
-        if(Stage==4)
-        {
-            Title=TEXT("双重投影");L1=TEXT("返回斜向观察点，重合两枚光环");
-            L2=MergeView()?TEXT("已对齐   Tab 合并"):TEXT("调整站位与朝向");return;
-        }
-        if(Stage==5)
-        {
-            Title=Complete?TEXT("阶段挑战完成"):TEXT("机械锁已解除");
-            L1=Complete?TEXT("双重投影   /   完成"):Merge<2.9?TEXT("齿轮归位，出口上升"):TEXT("绕过中央装置，穿过出口");
-            L2=Complete?TEXT("P1   P2   P3   P4"):TEXT("前往对面发光门");return;
-        }
-        Title=Stage==1?TEXT("正面齿轮"):TEXT("侧面钥匙");
-        L1=FString::Printf(TEXT("%s    已锁定   %d / 3"),Stage==1?TEXT("A"):TEXT("B"),Count);
-        if(Editing){L2=Note;return;}
-        if(!AtView()) L2=TEXT("站到光标上，面向中央装置");
-        else L2=Stage==1?TEXT("Tab  逐块修复齿轮轮廓"):TEXT("Tab  框选后左右拖动调整深度");
+        if(Stage==0) return TEXT("外壳锁定");
+        if(Stage==2) return Pulse>0?TEXT("光束充能"):TEXT("光束在线");
+        if(Stage==4) return MergeView()?TEXT("已对齐"):TEXT("双重投影");
+        if(Stage==5) return Complete?TEXT("阶段挑战完成"):Merge<2.9?TEXT("归位中"):TEXT("出口已开启");
+        return FString::Printf(TEXT("%s  %d/3    %s"),Stage==1?TEXT("A"):TEXT("B"),Count,Editing?*Note:TEXT(""));
     }
 };
-

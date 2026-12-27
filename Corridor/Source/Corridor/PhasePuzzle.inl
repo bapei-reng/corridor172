@@ -17,7 +17,6 @@ struct FPhasePuzzle
     int Match=0,Score=0;
     double Gap=0;
     V Error=V::ZeroVector;
-    FString Hint;
     const FColor Cyan{45,220,246}, Amber{255,167,50}, Dark{24,36,51}, Silver{138,164,180};
     FVector World(V Q,double D=600.) const
     {
@@ -31,7 +30,7 @@ struct FPhasePuzzle
         return V(D|Right,D|Down);
     }
     V Design(FVector P) const {return Flatten(Eye,P-Eye);}
-    static constexpr int AperturePassPercent=80;
+    static constexpr int AperturePassPercent=95;
     double ViewTolerance() const {return Number==1?14.:11.;}
     V Axis() const {return V(74,0);}
     static V Middle(const Poly& Points)
@@ -276,7 +275,7 @@ struct FPhasePuzzle
         if(Number==1)
         {
             // Vertex distances only locate the guide marker in the aperture puzzle.
-            // Truncate so a displayed 80% always clears the silhouette threshold.
+            // Truncate to keep the displayed percentage consistent with the threshold.
             Score=FMath::FloorToInt(100.*Aperture(From,Current));
             Ready=Gap<=ViewTolerance() && Score>=AperturePassPercent;
             return;
@@ -328,12 +327,10 @@ struct FPhasePuzzle
             {
                 Pose=Shown;Timer={Timer.Scale*E.Scale,Lifetime};
             }
-            if(Apply) Hint=!Selected?TEXT("请完整框选琥珀色部件"):!Valid?TEXT("超出可编辑区域"):
-                Number==2?TEXT("触点未全部接通，电路已复位"):TEXT("尚未接通，可再次编辑");
             Display(Pose);
         }
     }
-    void Advance(float Dt,FClock& Timer)
+    void Advance(float Dt,FClock& Timer,FQuietGuide& Guide)
     {
         auto* Ch=PC->GetCharacter();
         if(!Ch || Transition) return;
@@ -342,12 +339,13 @@ struct FPhasePuzzle
         {
             if(Timer.Seconds>0 && (Timer.Seconds-=Dt)<=0)
             {
-                Pose=Start;Timer={};Display(Pose);Hint=TEXT("部件已复原");
+                Pose=Start;Timer={};Display(Pose);
             }
             Measure(PC->PlayerCameraManager->GetCameraLocation(),Pose);
         }
         if(Number==3 && At.Z<95.)
         {
+            Guide.Miss(EAttempt::Crossing);
             Ch->GetCharacterMovement()->StopMovementImmediately();
             Ch->SetActorLocation(FVector(314,0,333),false,nullptr,ETeleportType::TeleportPhysics);
             PC->SetControlRotation(FRotator(-24,0,0));
@@ -395,7 +393,7 @@ struct FPhasePuzzle
         }
         if(Number==3)
         {
-            if(Progress>=1 && At.X>1880) Complete=true;
+            if(!Complete && Progress>=1 && At.X>1880){Complete=true;Guide.Pass(EAttempt::Crossing);}
             if(Complete && At.X>2180 && FMath::Abs(At.Y)<122)
             {
                 Transition=true;

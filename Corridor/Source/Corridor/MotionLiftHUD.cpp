@@ -11,7 +11,17 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
-#include "CollisionShape.h"
+namespace
+{
+constexpr double DockTolerance=10.;
+
+// Inner walls authored in Tools/Lab/motion_lift.py. Never keep a projected
+// drag outside the bay, even when the cursor ray nearly grazes the floor.
+bool InsideLiftBay(const FVector& Point)
+{
+    return !Point.ContainsNaN() && Point.X>=-100. && Point.X<=2140. && FMath::Abs(Point.Y)<=1200.;
+}
+}
 
 AMotionLiftHUD::AMotionLiftHUD()
 {
@@ -90,20 +100,32 @@ void AMotionLiftHUD::BeginPlay()
     bReady=true;
 }
 
-// Sweep the whole carrier, including its railings and undercarriage. A blocked
-// excursion reverses at the obstruction without shortening the edited stroke.
-double AMotionLiftHUD::Clearance(const FVector& Delta) const
+const TCHAR* AMotionLiftHUD::PlanTransfer(FVector& Travel) const
 {
-    FCollisionQueryParams Query(SCENE_QUERY_STAT(LiftSweep),false,Deck.Get());
-    TArray<AActor*> Parts;
-    Deck->GetAttachedActors(Parts);
-    Query.AddIgnoredActors(Parts);
-    Query.AddIgnoredActor(PlayerOwner->GetPawn());
-    const FVector Start=CycleOrigin+FVector(0,0,21);
-    FHitResult Hit;
-    if (!GetWorld()->SweepSingleByChannel(Hit,Start,Start+Delta,FQuat::Identity,ECC_Visibility,
-            FCollisionShape::MakeBox(FVector(120,133,60)),Query)) return 1.;
-    return FMath::Max(0.,double(Hit.Time)-2./Delta.Size());
+    Travel=FVector::ZeroVector;
+    const bool Across=TransferStage==0;
+    const FVector Axis=Across?FVector::ForwardVector:FVector::RightVector;
+    const FVector Candidate=Preview();
+    const FVector End=TrackOrigin+Candidate;
+    const FVector Start=Deck->GetActorLocation();
+    if (!InsideLiftBay(TrackOrigin) || !InsideLiftBay(End)) return TEXT("轨迹超出操作范围");
+    const double Along=Candidate|Axis;
+    if (FMath::Abs(Along)<50. || (Candidate-Axis*Along).Size()>=DockTolerance)
+        return TEXT("轨迹方向不符");
+
+    // Only validate the edited axis. The other coordinate comes from the
+    // actual carrier and must already be aligned before the second transfer.
+    if (!Across && FMath::Abs(Start.X-Dock.X)>=DockTolerance)
+        return TEXT("承载台尚未横向到位");
+    const double Distance=(Dock-Start)|Axis;
+    if (Across ? FMath::Abs(End.X-Dock.X)>=DockTolerance : FMath::Abs(End.Y-Dock.Y)>=DockTolerance)
+        return TEXT("轨迹终点未对齐");
+    if (Distance*Along<=0. || FMath::Abs(Distance)<50.) return TEXT("轨迹方向不符");
+
+    // Snap the validated endpoint to the receiver so independent tolerances
+    // cannot compound. No drag distance is ever passed to the motor.
+    Travel=Axis*Distance;
+    return nullptr;
 }
 
 void AMotionLiftHUD::RestartCycle(const FVector& Delta)
@@ -150,7 +172,7 @@ void AMotionLiftHUD::Tick(float Dt)
     if (!bReady || bEdit || !PlayerOwner || !PlayerOwner->GetCharacter()) return;
     auto* Ch=PlayerOwner->GetCharacter();
     const FVector P=Ch->GetActorLocation();
-    if (P.Z< -125.) { Respawn(); return; }
+    if (P.Z< -125.) { Guide.Miss(EAttempt::LiftRide); Respawn(); return; }
     ElevatorClock=FMath::Fmod(ElevatorClock+Dt,13.);
     const double ElevatorPhase=ElevatorClock;
     const double ElevatorMove=FMath::SmoothStep(3.2,7.2,ElevatorPhase)-FMath::SmoothStep(9.,13.,ElevatorPhase);
@@ -168,8 +190,11 @@ void AMotionLiftHUD::Tick(float Dt)
     Deck->SetActorLocation(CycleOrigin+PlatformStroke*(PathEnd*Phase));
     // Only the actual passenger and the actual receiving shoe operate the lock.
     if (Phase>=1. && Ch->GetMovementBaseObject()==Deck->GetRootComponent() &&
-        FVector::Dist(Deck->GetActorLocation(),Dock)<10.)
+        FVector::Dist(Deck->GetActorLocation(),Dock)<DockTolerance)
     {
+        Guide.Pass(EAttempt::LiftAcross);
+        Guide.Pass(EAttempt::LiftForward);
+        Guide.Pass(EAttempt::LiftRide);
         bDocked=true;
         UE_LOG(LogTemp,Display,TEXT("Lift passenger reached receiver"));
     }
@@ -177,7 +202,7 @@ void AMotionLiftHUD::Tick(float Dt)
 
 void AMotionLiftHUD::EnterEdit()
 {
-    if (bEdit || bDocked || UGameplayStatics::IsGamePaused(this)) return;
+    if (bEdit || bDocked || TransferStage>=2 || UGameplayStatics::IsGamePaused(this)) return;
     if (!UGameplayStatics::SetGamePaused(this,true)) return;
     bEdit=true;
     bDrawing=bDragging=bCtrl=false;
@@ -195,6 +220,7 @@ void AMotionLiftHUD::EnterEdit()
         TrackOrigin=SourceOrigin;
         Stroke=SourceStroke;
     }
+    Selection.Origin=TrackOrigin;
     SnapUntil=MessageEnd=0.;
     int W,H;
     PlayerOwner->GetViewportSize(W,H);
@@ -231,45 +257,24 @@ void AMotionLiftHUD::ExitEdit(bool Apply)
     if (!bEdit) return;
     if (Apply && !bDrawing && !bDragging && Selection.Selected && bInPlane)
     {
-        const FVector Candidate=Preview();
-        const FVector Horizontal(Candidate.X,Candidate.Y,0.);
-        if (Horizontal.Size()>50.)
+        const auto Step=TransferStage==0?EAttempt::LiftAcross:EAttempt::LiftForward;
+        FVector Travel;
+        if (const TCHAR* Issue=PlanTransfer(Travel))
         {
-            const FVector PlatformStart=Deck->GetActorLocation()+FVector(0,0,22);
-            const bool bFirstTransfer=TransferStage==0;
-            const double Length=Horizontal.Size();
-            // Stage one is strictly left/right. Stage two edits the persistent
-            // platform path in top view and is strictly front/back.
-            double Sign=bFirstTransfer?
-                (FMath::Abs(Horizontal.X)>1.?FMath::Sign(Horizontal.X):FMath::Sign(Horizontal.Y)):
-                (FMath::Abs(Horizontal.Y)>1.?FMath::Sign(Horizontal.Y):FMath::Sign(Horizontal.X));
-            if (FMath::IsNearlyZero(Sign)) Sign=1.;
-            const FVector AxisStroke=bFirstTransfer?FVector(Sign*Length,0,0):FVector(0,Sign*Length,0);
-            const FVector Target=TrackOrigin+AxisStroke;
-            const FVector PlatformDelta=bFirstTransfer?
-                FVector(Target.X-PlatformStart.X,0,0):
-                FVector(0,Target.Y-PlatformStart.Y,0);
-            if (PlatformDelta.Size()<50.)
-            {
-                Message=bFirstTransfer?TEXT("左右轨迹太短"):TEXT("前后轨迹太短");
-                MessageEnd=FPlatformTime::Seconds()+1.7;
-            }
-            else
-            {
-                Stroke=PlatformDelta;
-                TrackOrigin=PlatformStart;
-                PlatformStroke=PlatformDelta;
-                RestartCycle(PlatformDelta);
-                ++TransferStage;
-                UE_LOG(LogTemp,Display,TEXT("Transferred %s platform path origin=%s stroke=%s target=%s"),
-                    bFirstTransfer?TEXT("left-right"):TEXT("front-back"),
-                    *TrackOrigin.ToString(),*PlatformStroke.ToString(),*(TrackOrigin+PlatformStroke).ToString());
-            }
+            Guide.Miss(Step);
+            Message=Issue;
+            MessageEnd=FPlatformTime::Seconds()+1.7;
         }
         else
         {
-            Message=TEXT("轨迹没有形成水平移动");
-            MessageEnd=FPlatformTime::Seconds()+1.7;
+            TrackOrigin=Deck->GetActorLocation()+FVector(0,0,22);
+            Stroke=Travel;
+            RestartCycle(Travel);
+            Guide.Pass(Step);
+            ++TransferStage;
+            UE_LOG(LogTemp,Display,TEXT("Transferred %s platform path origin=%s stroke=%s target=%s"),
+                TransferStage==1?TEXT("left-right"):TEXT("front-back"),
+                *TrackOrigin.ToString(),*PlatformStroke.ToString(),*(TrackOrigin+PlatformStroke).ToString());
         }
     }
     bEdit=bDrawing=bDragging=bCtrl=false;
@@ -312,7 +317,7 @@ void AMotionLiftHUD::FinishBox(FVector2D Pixel)
     if (Selection.Selected) Selection.Origin=TrackOrigin;
     if (!Selection.Selected)
     {
-        Message=bInPlane?TEXT("选区未包含完整轨迹"):TEXT("轨迹与当前取景面不共面");
+        Message=bInPlane?TEXT("请框住整条轨迹"):TEXT("换个角度，让轨迹落在取景平面上");
         MessageEnd=FPlatformTime::Seconds()+1.7;
     }
 }
@@ -356,6 +361,16 @@ bool AMotionLiftHUD::WorldOnHorizontalPlane(FVector2D Pixel,FVector& World) cons
     return true;
 }
 
+bool AMotionLiftHUD::BeginDrag(FVector2D Pixel)
+{
+    if (bDragging || !Selection.Selected || !CursorOnTrack(Pixel) ||
+        !WorldOnHorizontalPlane(Pixel,DragStartWorld)) return false;
+    History.Add(Selection);
+    DragStartPixel=Pixel;
+    bDragging=true;
+    return true;
+}
+
 void AMotionLiftHUD::FinishDrag(FVector2D Pixel)
 {
     if (!bDragging) return;
@@ -363,7 +378,15 @@ void AMotionLiftHUD::FinishDrag(FVector2D Pixel)
     if (WorldOnHorizontalPlane(Pixel,World))
     {
         const FVector Delta=World-DragStartWorld;
-        TrackOrigin+=FVector(Delta.X,Delta.Y,0.);
+        const FVector NewOrigin=TrackOrigin+FVector(Delta.X,Delta.Y,0.);
+        if (!InsideLiftBay(NewOrigin) || !InsideLiftBay(NewOrigin+Preview()))
+        {
+            Undo();
+            Message=TEXT("轨迹超出操作范围");
+            MessageEnd=FPlatformTime::Seconds()+1.7;
+            return;
+        }
+        TrackOrigin=NewOrigin;
         Selection.Origin=TrackOrigin;
         FVector2D A,B;
         if (PlayerOwner->ProjectWorldLocationToScreen(TrackOrigin,A) &&
@@ -383,7 +406,7 @@ void AMotionLiftHUD::Undo()
         Selection=History.Pop();
         TrackOrigin=Selection.Origin.IsNearlyZero()?TrackOrigin:Selection.Origin;
     }
-    bDrawing=false;
+    bDrawing=bDragging=false;
     SnapUntil=MessageEnd=0.;
 }
 
@@ -425,18 +448,7 @@ bool AMotionLiftHUD::Handle(FKey Key,EInputEvent Event)
         if (PlayerOwner->GetMousePosition(X,Y))
         {
             const FVector2D Pixel(X,Y);
-            if (Press && Selection.Selected && CursorOnTrack(Pixel))
-            {
-                FVector World;
-                if (WorldOnHorizontalPlane(Pixel,World))
-                {
-                    History.Add(Selection);
-                    DragStartPixel=Pixel;
-                    DragStartWorld=World;
-                    bDragging=true;
-                    return true;
-                }
-            }
+            if (Press && BeginDrag(Pixel)) return true;
             if ((Press || Event==IE_DoubleClick) && !bDragging) StartBox(Pixel);
             if (Event==IE_Released)
             {
@@ -452,15 +464,18 @@ bool AMotionLiftHUD::Handle(FKey Key,EInputEvent Event)
         PlayerOwner->IsInputKeyDown(EKeys::RightControl))) { Undo(); return true; }
     if (Press && Key==EKeys::R)
     {
+        if (bDragging || bDrawing) Undo();
         History.Add(Selection);
         Selection={};
-        bDrawing=false;
+        TrackOrigin=bPlaced?Deck->GetActorLocation()+FVector(0,0,22):SourceOrigin;
+        Selection.Origin=TrackOrigin;
+        bDrawing=bDragging=false;
         SnapUntil=MessageEnd=0.;
         return true;
     }
     if (Key==EKeys::Q || Key==EKeys::E)
     {
-        if (Selection.Selected && !bDrawing && (Press || Event==IE_Repeat))
+        if (Selection.Selected && !bDrawing && !bDragging && (Press || Event==IE_Repeat))
         {
             const double Now=FPlatformTime::Seconds();
             if (!Press && Now<SnapUntil) return true;

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/HUD.h"
+#include "QuietGuide.inl"
 #include "MotionLiftHUD.generated.h"
 
 UCLASS()
@@ -17,6 +18,7 @@ public:
     bool Handle(FKey Key,EInputEvent Event);
 
 private:
+    FQuietGuide Guide;
     UPROPERTY(Transient) TObjectPtr<AActor> Deck;
     UPROPERTY(Transient) TObjectPtr<AActor> Elevator;
     UPROPERTY(Transient) TObjectPtr<AActor> Gate;
@@ -45,7 +47,7 @@ private:
     FString Message;
     FVector Origin() const {return TrackOrigin;}
     FVector Preview() const;
-    double Clearance(const FVector& Delta) const;
+    const TCHAR* PlanTransfer(FVector& Travel) const;
     void RestartCycle(const FVector& Delta);
     void Respawn();
     void EnterEdit();
@@ -54,6 +56,7 @@ private:
     void FinishBox(FVector2D Pixel);
     bool CursorOnTrack(FVector2D Pixel) const;
     bool WorldOnHorizontalPlane(FVector2D Pixel,FVector& World) const;
+    bool BeginDrag(FVector2D Pixel);
     void FinishDrag(FVector2D Pixel);
     void Undo();
     void DrawEdit(double Scale);

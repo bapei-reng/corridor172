@@ -3,6 +3,7 @@
 
 #include "CorridorPlayerController.h"
 #include "TransferHUD.h"
+#include "SpectrumHUD.h"
 #include "CircuitPreviewHUD.h"
 #include "MotionLiftHUD.h"
 #include "LabGlassDoor.h"
@@ -26,6 +27,11 @@ ACorridorPlayerController::ACorridorPlayerController()
 void ACorridorPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
+    if (IsLocalPlayerController() && GetWorld()->GetMapName().EndsWith(TEXT("L_Spectrum")))
+    {
+        ClientSetHUD(ASpectrumHUD::StaticClass());
+        return;
+    }
     if (IsLocalPlayerController() && GetWorld()->GetMapName().EndsWith(TEXT("L_MotionLift")))
     {
         ClientSetHUD(AMotionLiftHUD::StaticClass());
@@ -107,6 +113,10 @@ bool ACorridorPlayerController::InputKey(const FInputKeyEventArgs& Params)
         FParse::Param(FCommandLine::Get(),TEXT("RenderOffscreen"));
     if (bRoutePlayback && Params.Viewport && !Params.IsSimulatedInput()) return true;
 #endif
+    if (auto* Gallery=Cast<ASpectrumHUD>(GetHUD()))
+    {
+        if(Gallery->Handle(Params.Key,Params.Event)) return true;
+    }
     if (auto* Lift = Cast<AMotionLiftHUD>(GetHUD()))
     {
         if (Lift->Handle(Params.Key,Params.Event)) return true;

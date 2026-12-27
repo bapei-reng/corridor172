@@ -96,7 +96,7 @@ bool ACircuitPreviewHUD::TakePhoto()
     Camera->GetCameraViewPoint(Eye,Aim);
     const FVector ToPanel=Board->GetActorLocation()-Eye;
     if ((ToPanel.GetSafeNormal()|Board->GetActorForwardVector())<.45)
-        return Reject(TEXT("请移到电路板正面"));
+        return Reject(TEXT("请站到电路板正面"));
     int W,H;
     PlayerOwner->GetViewportSize(W,H);
     const FRotationMatrix Axes(Aim);
@@ -115,14 +115,14 @@ bool ACircuitPreviewHUD::TakePhoto()
         V Screen;
         if (!PlayerOwner->ProjectWorldLocationToScreen(Corner,Screen) ||
             Screen.X<2 || Screen.X>W-2 || Screen.Y<2 || Screen.Y>H-2)
-            return Reject(TEXT("请后退或转动视角，让整块电路板入镜"));
+            return Reject(TEXT("后退几步或转动视角，拍全电路板"));
         const V P=Project(Corner);
         Min.X=FMath::Min(Min.X,P.X); Min.Y=FMath::Min(Min.Y,P.Y);
         Max.X=FMath::Max(Max.X,P.X); Max.Y=FMath::Max(Max.Y,P.Y);
     }
     const double Span=FMath::Max((Max.X-Min.X)/Width,(Max.Y-Min.Y)/Height);
     if (Span>.97 || Min.X<0 || Max.X>Width || Min.Y<0 || Max.Y>Height)
-        return Reject(TEXT("请将电路板移至画面中央"));
+        return Reject(TEXT("让电路板位于画面中央"));
     if (Span<.16) return Reject(TEXT("请靠近电路板再拍摄"));
     const double Scale=FMath::Min(1.,1.28*Span);
     const FIntPoint Extent(FMath::RoundToInt32(Scale*Width),FMath::RoundToInt32(Scale*Height));
@@ -204,9 +204,20 @@ void ACircuitPreviewHUD::ClosePhoto(bool Apply)
     PlayerOwner->SetIgnoreLookInput(false);
     if (Apply && Contacts.Connected() && Seated())
     {
+        Guide.Pass(EAttempt::Calibration);
         bPowered=true;
         SetSignal(true);
         UE_LOG(LogTemp,Display,TEXT("Circuit power restored"));
+    }
+    else if (Apply)
+    {
+        for (int I=0;I<4;++I)
+            if (!Points[I].Equals(InitialFrame.Quad[I],1.e-6) ||
+                !FMath::IsNearlyEqual(Lift[I],InitialFrame.Heights[I],.01))
+            {
+                Guide.Miss(EAttempt::Calibration);
+                break;
+            }
     }
     Photo.Reset();
 }
@@ -264,8 +275,7 @@ void ACircuitPreviewHUD::DrawRoom()
         Canvas->DrawItem(Item);
     };
     const FString Hint=NoticeTime>0 ? Notice : bPowered ?
-        (Rise<1 ? TEXT("电路已接通，闸门正在开启") : TEXT("穿过亮起绿灯的闸门，前往镜像室")) :
-        TEXT("对准电路板，按 Tab 拍摄");
+        (Rise<1 ? TEXT("电路已接通") : TEXT("闸门已开启")) : TEXT("触点  0 / 3");
     const float X=W*.5f,Y=H-74*U;
     DrawRect(FLinearColor(.005f,.014f,.024f,.91f),X-255*U,Y-27*U,510*U,54*U);
     DrawRect(Accent,X-255*U,Y-27*U,4*U,54*U);
@@ -309,6 +319,22 @@ void ACircuitPreviewHUD::CheckRoom()
         ensureAlways(!UGameplayStatics::IsGamePaused(this) && !PlayerOwner->IsMoveInputIgnored() && !bPowered && !Contacts.Connected());
         break;
     case 38: Shot(TEXT("CircuitPhoto.png")); break;
+    case 40:
+        if (bEditing)
+        {
+            Key(EKeys::Tab); // previous wheel movement was undone
+            Key(EKeys::Tab); Place(0); Key(EKeys::Escape);
+            ensureAlways(Guide.Attempts.IsEmpty());
+            for (int N=1;N<=2;++N)
+            {
+                Key(EKeys::Tab);
+                if (!ensureAlways(bEditing)) break;
+                Place(0); Key(EKeys::Tab);
+                ensureAlways(Guide.Count(EAttempt::Calibration)==N && !Guide.Line);
+            }
+            Key(EKeys::Tab);
+        }
+        break;
     case 39:
         if (bEditing)
         {
@@ -350,6 +376,7 @@ void ACircuitPreviewHUD::CheckRoom()
         ensureAlways(!Target[0].Equals(Previous,.005));
         for (int I : {0,2,3}) Place(I);
         ensureAlways(bGuides && !bPowered);
+        ensureAlways(Guide.Count(EAttempt::Calibration)==3 && Guide.Line);
         break;
     }
     case 70: Shot(TEXT("CircuitLiveGuides.png")); break;
@@ -364,6 +391,7 @@ void ACircuitPreviewHUD::CheckRoom()
     case 90: Shot(TEXT("CircuitLiveSolved.png")); break;
     case 155:
         if (!bPowered) {UE_LOG(LogTemp,Error,TEXT("Circuit power did not engage")); FPlatformMisc::RequestExit(false); break;}
+        ensureAlways(!Guide.Line && Guide.Attempts.IsEmpty());
         ensureAlways(!bEditing && !PlayerOwner->IsLookInputIgnored() && !PlayerOwner->IsMoveInputIgnored());
         PlayerOwner->SetControlRotation(FRotator(0,22,0));
         break;

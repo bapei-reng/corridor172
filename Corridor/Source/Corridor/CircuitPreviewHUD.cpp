@@ -7,7 +7,6 @@
 #include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UnrealClient.h"
-#include "UObject/ConstructorHelpers.h"
 #include "Misc/App.h"
 
 namespace CircuitPreview
@@ -111,8 +110,6 @@ UTexture2D* ACircuitPreviewHUD::BoardImage()
 ACircuitPreviewHUD::ACircuitPreviewHUD()
 {
     PrimaryActorTick.bCanEverTick=true;
-    static ConstructorHelpers::FObjectFinder<UMaterialInterface> Base(TEXT("/Game/Lab/M_CircuitRectify.M_CircuitRectify"));
-    WarpBase=Base.Object;
 }
 
 void ACircuitPreviewHUD::BeginPlay()
@@ -122,13 +119,15 @@ void ACircuitPreviewHUD::BeginPlay()
     Face->FontCacheType=EFontCacheType::Runtime;
     auto& Fonts=Face->GetMutableInternalCompositeFont().DefaultTypeface.Fonts;
     for (const TCHAR* Weight : {TEXT("Medium"),TEXT("Bold")})
-        Fonts.Emplace(FName(Weight),FPaths::ProjectContentDir()/FString::Printf(TEXT("GuideFonts/CircuitSC-%s.ttf"),Weight),
+        Fonts.Emplace(FName(Weight),FPaths::ProjectContentDir()/FString::Printf(TEXT("GuideFonts/NotoSC-%s.ttf"),Weight),
                       EFontHinting::Default,EFontLoadingPolicy::LazyLoad);
 
-    if (!ensure(WarpBase)) return;
-    Warp=UMaterialInstanceDynamic::Create(WarpBase,this);
     bRoom=GetWorld()->GetMapName().EndsWith(TEXT("L_Circuit"));
     if (bRoom) { InitRoom(); return; }
+    // Only the flat preview uses the warp material. Keep it out of mainline startup.
+    WarpBase=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Lab/M_CircuitRectify.M_CircuitRectify"));
+    if (!ensure(WarpBase)) return;
+    Warp=UMaterialInstanceDynamic::Create(WarpBase,this);
     using namespace CircuitPreview;
     Rasterize(Photo,false);
     Source=Upload(Photo,1410,942);
@@ -152,7 +151,11 @@ void ACircuitPreviewHUD::EnterEditor()
     SuccessTime=0;
     History.Reset();
     Active=INDEX_NONE;
-    if (bRoom) ResetFrame();
+    if (bRoom)
+    {
+        ResetFrame();
+        InitialFrame={Points,Lift};
+    }
     else
     {
         Warp->SetTextureParameterValue(TEXT("Snapshot"),Source);
@@ -256,8 +259,8 @@ void ACircuitPreviewHUD::Drag(FVector2D Cursor)
 
 bool ACircuitPreviewHUD::Handle(FKey Key,EInputEvent Event)
 {
-    if (!Warp) return false;
     if (bRoom) return RoomInput(Key,Event);
+    if (!Warp) return false;
     if (Size.X<=0) return false;
     if (Key==EKeys::LeftMouseButton)
     {
@@ -305,7 +308,7 @@ bool ACircuitPreviewHUD::Handle(FKey Key,EInputEvent Event)
 void ACircuitPreviewHUD::DrawHUD()
 {
     Super::DrawHUD();
-    if (!Canvas || !Warp) return;
+    if (!Canvas || (!bRoom && !Warp)) return;
 #if WITH_DEV_AUTOMATION_TESTS
     if (bRoom && FParse::Param(FCommandLine::Get(),TEXT("CircuitRouteCheck"))) CheckRoom();
 #endif
@@ -313,6 +316,7 @@ void ACircuitPreviewHUD::DrawHUD()
     {
         if (bEditing) DrawCalibration();
         else DrawRoom();
+        if (!bLeaving && Arrival<=0) Guide.Draw(Canvas,Face.Get(),bEditing);
         return;
     }
     using namespace CircuitPreview;
@@ -468,7 +472,7 @@ void ACircuitPreviewHUD::DrawHUD()
         Label(Base,FString::Chr(TCHAR('A'+I)),13,Hot?Orange:Cyan,true);
         Label(Base+V(24*S,0),FString::Printf(TEXT("%03d , %03d"),FMath::RoundToInt32(Coord.X),FMath::RoundToInt32(Coord.Y)),13,Muted);
     }
-    const TCHAR* Hint=bRejected ? TEXT("角点不能交叉或重合") :
+    const TCHAR* Hint=bRejected ? TEXT("请分开角点，避免边线交叉") :
         Connected ? TEXT("三个触点均已对齐，机关已解锁") :
         bGuides ? TEXT("将 B 拖至两条橙色延长线的交点") : TEXT("先将 A、C、D 对准可见的三个外角");
     Label(P(720,67),Hint,15,bRejected?Orange:Connected?Mint:White,false,true);
@@ -484,7 +488,7 @@ void ACircuitPreviewHUD::DrawHUD()
     Key(335,TEXT("CTRL + Z"),97,TEXT("撤销"));
     Key(580,TEXT("R"),38,TEXT("复位"));
     Key(740,TEXT("SPACE"),84,bGuides?TEXT("隐藏延长线"):TEXT("显示延长线"));
-    Label(P(1119,709),TEXT("三个插槽同时达标即可接通"),14,Connected?Mint:Muted);
+    Label(P(1119,709),TEXT("三个触点都对齐就能接通"),14,Connected?Mint:Muted);
 }
 
 #if WITH_DEV_AUTOMATION_TESTS

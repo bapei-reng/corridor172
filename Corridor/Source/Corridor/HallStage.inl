@@ -166,6 +166,8 @@ struct FHangingPattern
 
 struct FHallStage
 {
+    FQuietGuide& Guide;
+    explicit FHallStage(FQuietGuide& InGuide) : Guide(InGuide) {}
     struct FBlock
     {
         AActor* Body;
@@ -378,7 +380,12 @@ struct FHallStage
     bool Collect()
     {
         Scan();
-        if(!Locked) return false;
+        if(!Locked)
+        {
+            if(!OnRoad() && Best>=0) Guide.Miss(EAttempt::Fragments,Best);
+            return false;
+        }
+        Guide.Pass(EAttempt::Fragments,Best);
         auto& G=Groups[Best];
         G.Taken=true;
         G.Model->SetVisibility(false);
@@ -388,9 +395,9 @@ struct FHallStage
             G.Drop=1.;
             G.Wreck->SetVisibility(true);
             PlaceWreck(G);
-            Say(G.Name+TEXT("  /  已损坏，无法使用"));
+            Say(G.Name+TEXT("  /  已损坏"));
         }
-        else Say(G.Name+TEXT("  /  获取成功"));
+        else Say(G.Name+TEXT("  /  已拾取"));
         Armed=Groups[0].Taken && Groups[1].Taken;
         Companion=Groups[4].Taken;
         if(Armed && Gate) Gate->SetActorEnableCollision(false);
@@ -432,7 +439,9 @@ struct FHallStage
         {
             FBlock& B=*Target;
             double Size=FMath::Min(5.,B.Timer.Scale*E.Scale);
-            if(!Clear(B,Size)){Say(TEXT("空间不足  /  请让开方块"));continue;}
+            const int Index=int(Target-Blocks.GetData());
+            if(!Clear(B,Size)){Guide.Miss(EAttempt::Block,Index);Say(TEXT("空间不足"));continue;}
+            Guide.Pass(EAttempt::Block,Index);
             B.Resize(Size); B.Timer={Size,10.f};
         }
     }
@@ -451,14 +460,16 @@ struct FHallStage
     }
     void Impact()
     {
+        if(Broken || Panels.IsEmpty()) return;
         FVector Eye; FRotator Aim; PC->GetPlayerViewPoint(Eye,Aim);
         FHitResult Hit;
         FCollisionQueryParams Params(SCENE_QUERY_STAT(Hammer),false,PC->GetPawn());
         if(!PC->GetWorld()->SweepSingleByChannel(Hit,Eye,Eye+Aim.Vector()*195,FQuat::Identity,ECC_Visibility,FCollisionShape::MakeSphere(10.f),Params)
-            || !Panels.Contains(Hit.GetActor())) return;
+            || !Panels.Contains(Hit.GetActor())) {Guide.Miss(EAttempt::Breach);return;}
+        Guide.Pass(EAttempt::Breach);
         Broken=true;Seal->SetVisibility(false);
         for(auto* A:Panels) A->SetActorEnableCollision(false);
-        Say(TEXT("门锁破裂  /  左转后举盾"));
+        Say(TEXT("门锁破裂"));
     }
     void Defend(double Dt,FVector P)
     {
@@ -476,6 +487,7 @@ struct FHallStage
         }
         if(P.X<900 || P.Y<-707)
         {
+            if(P.Y<-707 && P.X>=900) Guide.Pass(EAttempt::Volley);
             if(VolleyLight) VolleyLight->SetIntensity(0.f);
             Flight=-1;Volley->SetVisibility(false);return;
         }
@@ -519,7 +531,7 @@ struct FHallStage
                 Ch->SetActorLocation(FVector(RoadX()+1050,0,99));
                 Ch->GetCharacterMovement()->StopMovementImmediately();
                 PC->SetControlRotation(FRotator(0,-90,0));
-                Say(TEXT("命中  /  面向弹幕按住左键"));
+                Guide.Miss(EAttempt::Volley);Say(TEXT("被击中  /  已重置"));
             }
             Y=160;
         }

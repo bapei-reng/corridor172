@@ -1,4 +1,6 @@
 #include "RotationCenterHUD.h"
+#include "ChapterRoute.h"
+#include "TimerManager.h"
 
 #include "CanvasItem.h"
 #include "Camera/PlayerCameraManager.h"
@@ -66,6 +68,31 @@ void ARotationCenterHUD::BeginPlay()
     ApplyTransform(0.);
     EvaluateRoute(0.);
     bReady = true;
+#if WITH_DEV_AUTOMATION_TESTS
+    if (FParse::Param(FCommandLine::Get(), TEXT("ChapterCheck")))
+    {
+        FTimerHandle Test;
+        GetWorldTimerManager().SetTimer(Test, FTimerDelegate::CreateWeakLambda(this, [this]()
+        {
+            FVector2D A, B;
+            EnterEdit();
+            ExitEdit(true);
+            ensureAlways(!bComplete);
+            Handle(EKeys::F, IE_Pressed);
+            EnterEdit();
+            if (ensureAlways(Project(Pivot, A) && Project(TargetPivot, B)))
+            {
+                StartDrag(A);
+                UpdateDrag(B);
+                FinishDrag();
+            }
+            Handle(EKeys::M, IE_Pressed);
+            ExitEdit(true);
+            ensureAlways(bComplete && !UGameplayStatics::IsGamePaused(this) &&
+                !PlayerOwner->IsMoveInputIgnored() && !PlayerOwner->IsLookInputIgnored());
+        }), .55f, false);
+    }
+#endif
 }
 
 void ARotationCenterHUD::ApplyTransform(double Angle)
@@ -184,7 +211,7 @@ void ARotationCenterHUD::ExitEdit(bool Apply)
             EvaluateRoute(.34);
             Battery->SetActorLocation(ReceiverHome);
             OpenGate();
-            Note(TEXT("旋转中心已改变   /   机械臂完成送达"), 3.2);
+            Note(TEXT("旋转中心已改变   /   即将进入终关"), 3.2);
         }
     }
 
@@ -195,6 +222,7 @@ void ARotationCenterHUD::ExitEdit(bool Apply)
     PlayerOwner->bShowMouseCursor = false;
     PlayerOwner->SetInputMode(FInputModeGameOnly());
     UGameplayStatics::SetGamePaused(this, false);
+    if (bComplete) ChapterOne::FinishStation(this);
 }
 
 void ARotationCenterHUD::ResetRoute()
@@ -276,7 +304,7 @@ bool ARotationCenterHUD::Handle(FKey Key, EInputEvent Event)
         Note(bMirrored ? TEXT("已镜像旋转方向") : TEXT("已恢复正向旋转"));
         return true;
     }
-    if (Key == EKeys::R && Press)
+    if (Key == EKeys::R && Press && !bComplete)
     {
         ResetRoute();
         return true;
@@ -310,6 +338,7 @@ void ARotationCenterHUD::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
     if (!bReady || !PlayerOwner) return;
+    if (!bEdit) ChapterOne::RecoverAtStation(PlayerOwner.Get());
 
     if (bEdit)
     {

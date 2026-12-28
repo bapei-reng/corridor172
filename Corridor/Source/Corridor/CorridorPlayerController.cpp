@@ -4,6 +4,7 @@
 #include "CorridorPlayerController.h"
 #include "TransferHUD.h"
 #include "SpectrumHUD.h"
+#include "SkyRunHUD.h"
 #include "CircuitPreviewHUD.h"
 #include "MotionLiftHUD.h"
 #include "HoseObstacleHUD.h"
@@ -29,6 +30,11 @@ ACorridorPlayerController::ACorridorPlayerController()
 void ACorridorPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
+    if (IsLocalPlayerController() && GetWorld()->GetMapName().EndsWith(TEXT("L_SkyRun")))
+    {
+        ClientSetHUD(ASkyRunHUD::StaticClass());
+        return;
+    }
     if (IsLocalPlayerController() && GetWorld()->GetMapName().EndsWith(TEXT("L_Spectrum")))
     {
         ClientSetHUD(ASpectrumHUD::StaticClass());
@@ -121,10 +127,15 @@ bool ACorridorPlayerController::InputKey(const FInputKeyEventArgs& Params)
     // Offscreen route playback supplies its own key events. Physical input
     // from the desktop otherwise moves the pawn between scripted shots.
     static const bool bRoutePlayback=(FParse::Param(FCommandLine::Get(),TEXT("CircuitRouteCheck")) ||
+        FParse::Param(FCommandLine::Get(),TEXT("SkyCheck")) ||
         FParse::Param(FCommandLine::Get(),TEXT("LiftCheck"))) &&
         FParse::Param(FCommandLine::Get(),TEXT("RenderOffscreen"));
     if (bRoutePlayback && Params.Viewport && !Params.IsSimulatedInput()) return true;
 #endif
+    if (auto* Run=Cast<ASkyRunHUD>(GetHUD()))
+    {
+        if(Run->Handle(Params.Key,Params.Event)) return true;
+    }
     if (auto* Gallery=Cast<ASpectrumHUD>(GetHUD()))
     {
         if(Gallery->Handle(Params.Key,Params.Event)) return true;

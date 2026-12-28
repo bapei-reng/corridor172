@@ -1,4 +1,5 @@
 #include "IntroPortal.h"
+#include "ChapterRoute.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PointLightComponent.h"
 #include "GameFramework/Character.h"
@@ -211,6 +212,6 @@ void AIntroPortal::Tick(float Dt)
     {
         Travelling=true;
         UE_LOG(LogTemp,Display,TEXT("Intro crossed at %.2f, valid range %.2f .. %.2f"),L.Y,Left,Right);
-        UGameplayStatics::OpenLevel(this,TEXT("/Game/Maps/L_LabCorridor"));
+        ChapterOne::Advance(this);
     }
 }

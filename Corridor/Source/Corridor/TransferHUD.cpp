@@ -1,4 +1,5 @@
 #include "TransferHUD.h"
+#include "ChapterRoute.h"
 #include "TransferRotation.h"
 #include "GameFramework/GameModeBase.h"
 #include "UnrealClient.h"
@@ -1259,7 +1260,7 @@ void ATransferHUD::AdvanceTimers(float Dt)
         else if(S.Phase) S.Phase->Advance(Dt,S.Entry,S.Guide);
         else if(S.Hall->Broken && S.Hall->OnRoad() && PlayerOwner->GetPawn() &&
             PlayerOwner->GetPawn()->GetActorLocation().Y<-725)
-            UGameplayStatics::OpenLevel(this,TEXT("/Game/Maps/L_NegativeSpace"),true,S.Hall->Companion?TEXT("Follower"):TEXT(""));
+            ChapterOne::Advance(this,S.Hall->Companion);
         return;
     }
     if(auto* Puzzle=S.Reflection.Get())
@@ -1755,7 +1756,7 @@ void ATransferHUD::Tick(float Dt)
         {
             // Present one completely white frame before loading the next world.
             if(S.WhiteTime-Dt>=S.FadeIn)
-                UGameplayStatics::OpenLevel(this,TEXT("/Game/Maps/L_Reflection"),true,TEXT("WhiteArrival"));
+                ChapterOne::Advance(this);
             return;
         }
         if(S.WhiteTime+KINDA_SMALL_NUMBER<S.Recovery) return;
@@ -1786,7 +1787,7 @@ void ATransferHUD::Tick(float Dt)
         if(S.Reflection && S.Reflection->Solved && PlayerOwner->GetCharacter() &&
             PlayerOwner->GetCharacter()->GetActorLocation().Y>720)
         {
-            UGameplayStatics::OpenLevel(this,TEXT("/Game/Maps/L_Hall"));
+            ChapterOne::Advance(this);
             return;
         }
         if(auto* Slider=S.Slider.Get())
@@ -1798,7 +1799,7 @@ void ATransferHUD::Tick(float Dt)
             if(Ch && !S.Travelling && Ch->GetActorLocation().X>=3920.)
             {
                 S.Travelling=true;
-                UE_LOG(LogTemp,Display,TEXT("Reflection crossing at %.1f"),Ch->GetActorLocation().X);
+                UE_LOG(LogTemp,Display,TEXT("Circuit crossing at %.1f"),Ch->GetActorLocation().X);
                 if(Slider->Held()) Slider->Release();
                 PlayerOwner->SetIgnoreMoveInput(true);
                 PlayerOwner->SetIgnoreLookInput(true);
@@ -2170,7 +2171,7 @@ void ATransferHUD::Tick(float Dt)
     if(!S.Hall && !S.Reflection && FParse::Param(FCommandLine::Get(),TEXT("LimitCheck"))) CheckLimits();
     if(Door && FParse::Param(FCommandLine::Get(),TEXT("TransferCheck"))) CheckSequence();
     if(Door && FParse::Param(FCommandLine::Get(),TEXT("RotateCheck"))) CheckRotation();
-    if(Door && FParse::Param(FCommandLine::Get(),TEXT("IntroCheck")) && ++TestFrame==72)
+    if(Door && FParse::Param(FCommandLine::Get(),TEXT("IntroCheck")) && !FParse::Param(FCommandLine::Get(),TEXT("RotateCheck")) && ++TestFrame==72)
     {
         UE_LOG(LogTemp,Display,TEXT("Intro reached lab; locked=%d"),Door->IsLocked());
         FScreenshotRequest::RequestScreenshot(TEXT("IntroNext.png"),false,false);
@@ -3168,6 +3169,19 @@ void ATransferHUD::DrawGlasses()
 void ATransferHUD::CheckIntro()
 {
     ++TestFrame;
+    if(TestFrame==4 && FParse::Param(FCommandLine::Get(),TEXT("ChapterCheck")))
+    {
+        static bool bStarted=false;
+        if(bStarted)
+        {
+            ensureAlways(PlayerOwner->GetCharacter() && !UGameplayStatics::IsGamePaused(this) &&
+                !PlayerOwner->IsMoveInputIgnored() && !PlayerOwner->IsLookInputIgnored());
+            UE_LOG(LogTemp,Display,TEXT("CHAPTER_RESTART_OK"));
+            FPlatformMisc::RequestExit(false);
+            return;
+        }
+        bStarted=true;
+    }
     auto Shot=[](const TCHAR* File){FScreenshotRequest::RequestScreenshot(FString(File),false,false);};
     auto& S=*Scene;
     auto* Ch=PlayerOwner->GetCharacter();
@@ -3654,7 +3668,7 @@ void ATransferHUD::CheckRotation()
         case 1040:
             Up();PlayerOwner->SetControlRotation(FRotator::ZeroRotator);break;
         case 1050: PlayerOwner->ConsoleCommand(TEXT("Input.+key W"));break;
-        case 1110: ensureAlwaysMsgf(S.Travelling,TEXT("Player did not reach Reflection"));break;
+        case 1110: ensureAlwaysMsgf(S.Travelling,TEXT("Player did not reach Circuit"));break;
     }
 }
 #endif

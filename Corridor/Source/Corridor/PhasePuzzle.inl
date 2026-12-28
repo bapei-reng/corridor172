@@ -397,16 +397,14 @@ struct FPhasePuzzle
             if(Complete && At.X>2180 && FMath::Abs(At.Y)<122)
             {
                 Transition=true;
-                const bool Bot=UGameplayStatics::HasOption(PC->GetWorld()->GetAuthGameMode()->OptionsString,TEXT("Follower"));
-                UGameplayStatics::OpenLevel(PC,TEXT("/Game/Maps/L_DualProjection"),true,Bot?TEXT("Follower"):TEXT(""));
+                ChapterOne::Advance(PC);
             }
             return;
         }
         if(At.X>1200.)
         {
             Transition=true;
-            const bool Bot=UGameplayStatics::HasOption(PC->GetWorld()->GetAuthGameMode()->OptionsString,TEXT("Follower"));
-            UGameplayStatics::OpenLevel(PC,Number==1?TEXT("/Game/Maps/L_Sequence"):TEXT("/Game/Maps/L_ImpossibleBridge"),true,Bot?TEXT("Follower"):TEXT(""));
+            ChapterOne::Advance(PC);
         }
     }
 };

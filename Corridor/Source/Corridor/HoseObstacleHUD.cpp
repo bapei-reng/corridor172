@@ -1,4 +1,6 @@
 #include "HoseObstacleHUD.h"
+#include "ChapterRoute.h"
+#include "TimerManager.h"
 
 #include "CanvasItem.h"
 #include "Components/StaticMeshComponent.h"
@@ -76,6 +78,26 @@ void AHoseObstacleHUD::BeginPlay()
 
     RebuildTube();
     bReady = true;
+#if WITH_DEV_AUTOMATION_TESTS
+    if (FParse::Param(FCommandLine::Get(), TEXT("ChapterCheck")))
+    {
+        FTimerHandle Test;
+        GetWorldTimerManager().SetTimer(Test, FTimerDelegate::CreateWeakLambda(this, [this]()
+        {
+            FVector2D A;
+            EnterEdit();
+            ExitEdit(true);
+            ensureAlways(!bComplete && bCollision);
+            EnterEdit();
+            if (ensureAlways(Project(Control[0], A))) StartDrag(A);
+            for (int32 I = 0; I < 10; ++I) Handle(EKeys::MouseScrollDown, IE_Pressed);
+            FinishDrag();
+            ExitEdit(true);
+            ensureAlways(bComplete && !UGameplayStatics::IsGamePaused(this) &&
+                !PlayerOwner->IsMoveInputIgnored() && !PlayerOwner->IsLookInputIgnored());
+        }), .55f, false);
+    }
+#endif
 }
 
 FVector AHoseObstacleHUD::Curve(double T) const
@@ -230,7 +252,7 @@ void AHoseObstacleHUD::ExitEdit(bool Apply)
         {
             bComplete = true;
             OpenGate();
-            Note(TEXT("连接稳定   /   可以沿能源管线离开"), 3.2);
+            Note(TEXT("连接稳定   /   即将进入旋转中心"), 3.2);
         }
     }
 
@@ -242,6 +264,7 @@ void AHoseObstacleHUD::ExitEdit(bool Apply)
     PlayerOwner->bShowMouseCursor = false;
     PlayerOwner->SetInputMode(FInputModeGameOnly());
     UGameplayStatics::SetGamePaused(this, false);
+    if (bComplete) ChapterOne::FinishStation(this);
 }
 
 void AHoseObstacleHUD::OpenGate()
@@ -382,6 +405,7 @@ void AHoseObstacleHUD::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
     if (!bReady || !PlayerOwner) return;
+    if (!bEdit) ChapterOne::RecoverAtStation(PlayerOwner.Get());
     if (bEdit)
     {
         int W = 0, H = 0;
@@ -521,7 +545,7 @@ void AHoseObstacleHUD::DrawHUD()
             Font, bComplete ? Ice : bCollision ? Red : Gold);
         Item.EnableShadow(FLinearColor::Black, V(1, 1));
         Canvas->DrawItem(Item);
-        FCanvasTextItem Hint(V(W - 280 * Scale, 57 * Scale), FText::FromString(TEXT("Tab   空间操作")), Font, Ice);
+        FCanvasTextItem Hint(V(W - 280 * Scale, 57 * Scale), FText::FromString(bComplete ? TEXT("PATH STABLE") : TEXT("Tab   空间操作")), Font, Ice);
         Hint.EnableShadow(FLinearColor::Black, V(1, 1));
         Canvas->DrawItem(Hint);
         if (FPlatformTime::Seconds() < MessageEnd)

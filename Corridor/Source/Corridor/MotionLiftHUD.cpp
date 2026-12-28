@@ -1,4 +1,5 @@
 #include "MotionLiftHUD.h"
+#include "ChapterRoute.h"
 #include "TransferRotation.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -181,7 +182,16 @@ void AMotionLiftHUD::Tick(float Dt)
     {
         DoorTime+=Dt;
         Gate->SetActorLocation(Closed+FVector(0,0,320.*FMath::SmoothStep(0.,1.5,DoorTime)));
-        if (P.X>Closed.X+38. && FMath::Abs(P.Y-Closed.Y)<130.) bComplete=true;
+        if (!bComplete && P.X>Closed.X+38. && FMath::Abs(P.Y-Closed.Y)<130.)
+        {
+            bComplete=true;
+#if WITH_DEV_AUTOMATION_TESTS
+            // The standalone lift regression still needs its reset check after crossing.
+            if (FParse::Param(FCommandLine::Get(),TEXT("LiftCheck")) &&
+                !FParse::Param(FCommandLine::Get(),TEXT("ChapterCheck"))) return;
+#endif
+            ChapterOne::Advance(this);
+        }
         return;
     }
     if (!bPlaced) return;

@@ -462,7 +462,11 @@ struct FDualProjection
                         Turn*FRotator(0,90,0).Quaternion());
                 }
             }
-            if(Merge>=2.9 && P.X>2780 && FMath::Abs(P.Y)<155) Complete=true;
+            if(!Complete && Merge>=2.9 && P.X>2780 && FMath::Abs(P.Y)<155)
+            {
+                Complete=true;
+                ChapterOne::Advance(PC);
+            }
         }
     }
     FString Progress(bool Editing) const
@@ -470,7 +474,7 @@ struct FDualProjection
         if(Stage==0) return TEXT("外壳锁定");
         if(Stage==2) return Pulse>0?TEXT("光束充能"):TEXT("光束在线");
         if(Stage==4) return MergeView()?TEXT("已对齐"):TEXT("双重投影");
-        if(Stage==5) return Complete?TEXT("阶段挑战完成"):Merge<2.9?TEXT("归位中"):TEXT("出口已开启");
+        if(Stage==5) return Complete?TEXT("前往升降台"):Merge<2.9?TEXT("归位中"):TEXT("出口已开启");
         return FString::Printf(TEXT("%s  %d/3    %s"),Stage==1?TEXT("A"):TEXT("B"),Count,Editing?*Note:TEXT(""));
     }
 };

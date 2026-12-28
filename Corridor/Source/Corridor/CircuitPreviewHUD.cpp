@@ -310,7 +310,8 @@ void ACircuitPreviewHUD::DrawHUD()
     Super::DrawHUD();
     if (!Canvas || (!bRoom && !Warp)) return;
 #if WITH_DEV_AUTOMATION_TESTS
-    if (bRoom && FParse::Param(FCommandLine::Get(),TEXT("CircuitRouteCheck"))) CheckRoom();
+    if (bRoom && (FParse::Param(FCommandLine::Get(),TEXT("CircuitRouteCheck")) ||
+        FParse::Param(FCommandLine::Get(),TEXT("ChapterCheck")))) CheckRoom();
 #endif
     if (bRoom)
     {

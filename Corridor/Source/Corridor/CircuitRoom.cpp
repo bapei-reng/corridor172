@@ -1,4 +1,5 @@
 #include "CircuitPreviewHUD.h"
+#include "ChapterRoute.h"
 #include "Camera/PlayerCameraManager.h"
 #include "CanvasItem.h"
 #include "Components/SceneCaptureComponent2D.h"
@@ -254,7 +255,7 @@ void ACircuitPreviewHUD::Tick(float Dt)
         if (auto* C=PlayerOwner->GetCharacter()) C->GetCharacterMovement()->StopMovementImmediately();
     }
     if (bLeaving && (Fade+=Dt)>.38f)
-        UGameplayStatics::OpenLevel(this,TEXT("/Game/Maps/L_Reflection"),true,TEXT("WhiteArrival"));
+        ChapterOne::Advance(this);
 }
 
 void ACircuitPreviewHUD::DrawRoom()

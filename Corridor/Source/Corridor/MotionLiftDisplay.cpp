@@ -211,6 +211,10 @@ void AMotionLiftHUD::CheckLift()
     if (TestFrame>555 && bDocked && !bComplete) Ch->AddMovementInput(FVector::ForwardVector);
     switch (TestFrame)
     {
+    case 1:
+        // DualCheck can cross its exit before the simulated W release at frame 705.
+        PlayerOwner->ConsoleCommand(TEXT("Input.-key W"));
+        break;
     case 15:
         Key(EKeys::Tab); Key(EKeys::Tab);
         ensureAlways(Guide.Attempts.IsEmpty());
@@ -341,7 +345,8 @@ void AMotionLiftHUD::CheckLift()
             bDocked,*Deck->GetActorLocation().ToString(),*Dock.ToString(),*Elevator->GetActorLocation().ToString());
         Shot(TEXT("LiftDock.png"));break;
     case 520:
-        if (bDocked) Ch->SetActorLocation(FVector(Closed.X+100.,Closed.Y,Closed.Z+100.));
+        if (bDocked && !FParse::Param(FCommandLine::Get(),TEXT("ChapterCheck")))
+            Ch->SetActorLocation(FVector(Closed.X+100.,Closed.Y,Closed.Z+100.));
         break;
     case 620:
         if (bComplete) { UE_LOG(LogTemp,Display,TEXT("MOTION_LIFT_COMPLETE")); }

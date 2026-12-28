@@ -39,7 +39,8 @@ struct FEdit
     EMix MixId=EMix::Identity;
     EKernel FilterId=EKernel::Identity;
     FMatrix3 Mix=Preset(EMix::Identity), Kernel=Preset(EKernel::Identity);
-    bool Selected=false, Flip=false;
+    // The entire board is always available. Only a drop on the receiver can be submitted.
+    bool bPlaced=false, Flip=false;
     double Scale=1., Angle=0.;
     V Offset=V::ZeroVector; // pixel displacement from receiver centre
     bool operator==(const FEdit&) const = default;

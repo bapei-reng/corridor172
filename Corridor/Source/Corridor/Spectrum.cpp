@@ -226,7 +226,7 @@ FResult Evaluate(int Step,const FMask& Goal,const FMask& Mask,const FEdit& E,dou
         const double U=X-63.5-E.Offset.X,W=Y-63.5-E.Offset.Y;
         const int A=FMath::RoundToInt(63.5+(E.Flip?-1:1)*(C*U+S*W));
         const int B=FMath::RoundToInt(63.5+C*W-S*U);
-        const bool On=E.Selected && A>=0 && B>=0 && A<RasterSize && B<RasterSize && Mask[B*RasterSize+A];
+        const bool On=E.bPlaced && A>=0 && B>=0 && A<RasterSize && B<RasterSize && Mask[B*RasterSize+A];
         R.Pixels[I]=On;
         Either+=On||Goal[I]; Both+=On && Goal[I];
         R.Missing+=!On && Goal[I]; R.Extra+=On && !Goal[I];

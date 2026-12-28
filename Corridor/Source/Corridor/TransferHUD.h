@@ -38,7 +38,6 @@ private:
     void ResumeWorld();
     bool OwnsPause=false;
     float VisorTime=0.f;
-    static constexpr float BootDuration=.45f;
     double ScaleBase() const;
     void AdvanceTimers(float DeltaSeconds);
 #if WITH_DEV_AUTOMATION_TESTS

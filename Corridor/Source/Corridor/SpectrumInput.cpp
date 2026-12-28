@@ -38,21 +38,23 @@ const TCHAR* ASpectrumHUD::ViewIssue() const
     }
     return nullptr;
 }
-void ASpectrumHUD::Enter()
+void ASpectrumHUD::Enter(int Plate)
 {
     using namespace Spectrum;
-    if(bEdit || bWaiting || bDone || UGameplayStatics::IsGamePaused(this)) return;
-    if(Remaining<=0)
+    if(bEdit || (Plate<0 && (bWaiting || bDone)) || UGameplayStatics::IsGamePaused(this)) return;
+    if(Plate<0 && Remaining<=0)
     {
         if(const TCHAR* Issue=ViewIssue()){Say(Issue);return;}
     }
     if(!UGameplayStatics::SetGamePaused(this,true)) return;
     bEdit=true;bSavedDrag=false;
+    Street.Show(false);
     bLiveBefore=bLive;
     Before=Edit;
     StartTime=FPlatformTime::Seconds();NoticeEnd=TurnAt=0;
-    History.Reset();DragMode=0;
-    if(Remaining<=0)
+    History.Reset();bDragging=false;
+    if(Plate>=0) Street.Stereo.Begin(Plate);
+    else if(Remaining<=0)
     {
         Eye=PlayerOwner->PlayerCameraManager->GetCameraLocation();
         Sample(Step,Eye,Source,Goal);
@@ -79,20 +81,38 @@ void ASpectrumHUD::Enter()
     int W,H;
     PlayerOwner->GetViewportSize(W,H);
     PlayerOwner->SetMouseLocation(W/2,H/2);
-    Refresh();
+    if(Plate<0) Refresh();
 }
 void ASpectrumHUD::Leave(bool Commit)
 {
     using namespace Spectrum;
     if(!bEdit) return;
-    const bool Submit=Commit && Edit.Selected && !DragMode;
-    bEdit=false;DragMode=0;bShift=bCtrl=false;
+    const bool Submit=Commit && Edit.bPlaced && !bDragging;
+    bEdit=false;bDragging=false;bShift=bCtrl=false;
+    Street.Show(true);
     PlayerOwner->SetIgnoreLookInput(false);
     PlayerOwner->SetIgnoreMoveInput(false);
     PlayerOwner->bShowMouseCursor=false;
     PlayerOwner->SetInputMode(FInputModeGameOnly());
     UGameplayStatics::SetGamePaused(this,false);
     bLive=bLiveBefore;
+    auto& Stereo=Street.Stereo;
+    if(Stereo.Active>=0)
+    {
+        const int Id=Stereo.Active;
+        const bool Attempt=Commit && Stereo.Shift && !Stereo.Dragging;
+        if(Stereo.Finish(Commit))
+        {
+            Street.Award(Id);
+            Say(FString::Printf(TEXT("已获取  %s"),FSpectrumStreet::Label(Id)));
+        }
+        else if(Attempt && Stereo.Plates[Id].Misses%3==0)
+        {
+            Say(TEXT("哼，试着让背景安静一点。"));
+            NoticeEnd=FPlatformTime::Seconds()+5.;
+        }
+        return;
+    }
     if(!Submit)
     {
         Edit=Before;
@@ -135,6 +155,7 @@ void ASpectrumHUD::EndPlay(const EEndPlayReason::Type Reason)
 {
     using namespace Spectrum;
     if(bEdit && IsValid(PlayerOwner) && !GetWorld()->bIsTearingDown) Leave(false);
+    Street.Cleanup();
     Super::EndPlay(Reason);
 }
 
@@ -173,49 +194,46 @@ bool ASpectrumHUD::AdjustAt(FVector2D P,int Delta)
 void ASpectrumHUD::Press(Spectrum::V At)
 {
     using namespace Spectrum;
+    const V SourceMid(344,342), ReceiverMid(936,342);
+    const bool FromSource=(At-SourceMid).GetAbsMax()<=192.;
+    const V D=At-(ReceiverMid+Edit.Offset*3);
+    const bool FromResult=Edit.bPlaced && D.GetRotated(-Edit.Angle).GetAbsMax()<=192*Edit.Scale;
+    if(bDragging || (!FromSource && !FromResult) || MatrixCell(At)!=INDEX_NONE) return;
     Anchor=Cursor=At;
-    if(Edit.Selected)
-    {
-        const V D=At-(V(936,342)+Edit.Offset*3);
-        if(D.GetRotated(-Edit.Angle).GetAbsMax()<=192*Edit.Scale)
-        {
-            DragMode=2;Grab=Edit.Offset;
-            return;
-        }
-    }
-    DragMode=1;
+    Grab=FromSource?(SourceMid-ReceiverMid)/3.:Edit.Offset;
+    bDragging=true;
 }
 void ASpectrumHUD::Move(Spectrum::V At)
 {
     using namespace Spectrum;
     Cursor=At;
-    if(DragMode!=2) return;
+    if(!bDragging || (!bSavedDrag && (At-Anchor).Size()<3.)) return;
     V Delta=Grab+(At-Anchor)/3;
     if(Delta.Size()<5) Delta=V::ZeroVector;
     Delta.X=FMath::Clamp(Delta.X,-224.,120.);
     Delta.Y=FMath::Clamp(Delta.Y,-90.,90.);
-    if(Edit.Offset.Equals(Delta,.01)) return;
-    if(Edit.Offset.Equals(Grab,.01) && !bSavedDrag){Save();bSavedDrag=true;}
-    Edit.Offset=Delta;Refresh();
+    if(bSavedDrag && Edit.Offset.Equals(Delta,.01)) return;
+    if(!bSavedDrag){Save();bSavedDrag=true;}
+    Edit.Offset=Delta;
+    // Overlap of the rotated image and the receiver, including off-centre drops.
+    const V Axis=V(1.,0.).GetRotated(Edit.Angle);
+    const double Extent=FMath::Abs(Axis.X)+FMath::Abs(Axis.Y);
+    const double Half=RasterSize*.5;
+    Edit.bPlaced=Delta.GetAbsMax()<Half*(1.+Edit.Scale*Extent)
+        && Delta.GetRotated(-Edit.Angle).GetAbsMax()<Half*(Edit.Scale+Extent);
+    Refresh();
 }
 void ASpectrumHUD::Release(Spectrum::V At)
 {
     using namespace Spectrum;
     Move(At);
-    if(DragMode==1)
+    if(bSavedDrag && !Edit.bPlaced)
     {
-        const V Low(FMath::Min(At.X,Anchor.X),FMath::Min(At.Y,Anchor.Y));
-        const V High(FMath::Max(At.X,Anchor.X),FMath::Max(At.Y,Anchor.Y));
-        if(Low.X<=152 && Low.Y<=150 && High.X>=536 && High.Y>=534)
-        {
-            Save();
-            Edit.Selected=true;
-            Edit.Offset=V((344.-936.)/3.,0);Edit.Angle=0;Edit.Scale=1;Edit.Flip=false;
-            Refresh();
-        }
-        else Say(TEXT("选区未包含完整取样板"));
+        // A missed drop must not destroy a previous placement or count as an attempt.
+        Edit=History.Pop();
+        Refresh();
     }
-    DragMode=0;bSavedDrag=false;
+    bDragging=false;bSavedDrag=false;
 }
 bool ASpectrumHUD::Handle(FKey Key,EInputEvent Event)
 {
@@ -224,9 +242,38 @@ bool ASpectrumHUD::Handle(FKey Key,EInputEvent Event)
     const bool Pressed=Event==IE_Pressed || Event==IE_DoubleClick;
     if(Key==EKeys::LeftShift || Key==EKeys::RightShift){bShift=Event!=IE_Released;return false;}
     if(Key==EKeys::LeftControl || Key==EKeys::RightControl){bCtrl=Event!=IE_Released;return false;}
+    auto& Stereo=Street.Stereo;
+    if(Stereo.Active>=0)
+    {
+        if(Pressed && Key==EKeys::RightMouseButton) Leave(false);
+        else if(Pressed && Key==EKeys::Tab && !Stereo.Dragging) Leave(true);
+        else if(Pressed && Key==EKeys::R) Stereo.Reset();
+        else if(Pressed && Key==EKeys::Z && (bCtrl || PlayerOwner->IsInputKeyDown(EKeys::LeftControl) ||
+            PlayerOwner->IsInputKeyDown(EKeys::RightControl))) Stereo.Undo();
+        else if(Key==EKeys::LeftMouseButton)
+        {
+            V P;
+            if(ReadCursor(P)) Cursor=P;
+            else if(Pressed) return true;
+            const V Local=Cursor-Stereo.TopLeft();
+            if(Pressed && Local.X>=0 && Local.X<=Stereo.W && Local.Y>=0 && Local.Y<=Stereo.H)
+                Stereo.Press(Cursor.X);
+            if(Event==IE_Released) Stereo.Release(Cursor.X);
+        }
+        return Key!=EKeys::Escape;
+    }
+    if(Pressed && !bEdit && !bLive && Street.Input(Key)) return true;
     if(Key==EKeys::Tab)
     {
-        if(Pressed && !DragMode){if(bEdit) Leave(true);else Enter();}
+        if(Pressed && !bDragging)
+        {
+            if(bEdit) Leave(true);
+            else
+            {
+                Street.Scan();
+                Enter(bLive?-1:Street.Focus);
+            }
+        }
         return true;
     }
     if(bWaiting || bDone) return false;
@@ -255,7 +302,7 @@ bool ASpectrumHUD::Handle(FKey Key,EInputEvent Event)
     const bool Wheel=Key==EKeys::MouseScrollUp || Key==EKeys::MouseScrollDown;
     const bool Rotate=Key==EKeys::Q || Key==EKeys::E;
     if(!Pressed && !(Rotate && Event==IE_Repeat)) return false;
-    if(DragMode) return false;
+    if(bDragging) return false;
     if(bEdit && Key==EKeys::Z && (bCtrl||PlayerOwner->IsInputKeyDown(EKeys::LeftControl)||PlayerOwner->IsInputKeyDown(EKeys::RightControl)))
     {
         if(!History.IsEmpty()){Edit=History.Pop();Refresh();}
@@ -278,11 +325,10 @@ bool ASpectrumHUD::Handle(FKey Key,EInputEvent Event)
     {
         V Point;
         if(ReadCursor(Point) && AdjustAt(Point,Key==EKeys::MouseScrollUp?1:-1)) return true;
-        if(!Edit.Selected) return false;
         Next.Scale=FMath::Clamp(Next.Scale*(Key==EKeys::MouseScrollUp?1.077:1./1.077),.12,5.);
     }
-    else if(bEdit && Edit.Selected && Key==EKeys::F) Next.Flip=!Next.Flip;
-    else if(bEdit && Edit.Selected && Rotate)
+    else if(bEdit && Key==EKeys::F) Next.Flip=!Next.Flip;
+    else if(bEdit && Rotate)
     {
         if(!Pressed && FPlatformTime::Seconds()<TurnAt) return true;
         Next.Angle=Transfer::TurnStep(Edit.Angle,Key==EKeys::Q?-1:1);

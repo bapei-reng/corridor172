@@ -86,6 +86,8 @@ void ASpectrumHUD::BeginPlay()
         Face->GetMutableInternalCompositeFont().DefaultTypeface.Fonts.Emplace(FName(Weight),
             FPaths::ProjectContentDir()/FString::Printf(TEXT("GuideFonts/NotoSC-%s.ttf"),Weight),
             EFontHinting::Default,EFontLoadingPolicy::LazyLoad);
+    Face->GetMutableInternalCompositeFont().DefaultTypeface.Fonts.Emplace(FName(TEXT("Vector")),
+        FPaths::ProjectContentDir()/TEXT("GuideFonts/CorridorVector.ttf"),EFontHinting::Default,EFontLoadingPolicy::LazyLoad);
     auto Beacon=[this](float Reach)
     {
         auto* Lamp=NewObject<UPointLightComponent>(this);
@@ -116,6 +118,7 @@ void ASpectrumHUD::BeginPlay()
         Screens[I+7]=Screen(FVector(GateX(I)-10,60,128),256,I+7);
         Screens[I+7]->SetVisibility(false);
     }
+    Street.Build(this,PlayerOwner,ImageMaterial,FrameMaterial,Cube);
     bReady=true;
     BeginStep();
 }
@@ -142,7 +145,7 @@ void ASpectrumHUD::Refresh()
     Inspect(Source,Edit.Channel,View);
     Result=Evaluate(Step,Goal,Mask,Edit,Radius,HalfHeight);
     Output.SetNumUninitialized(SpectrumPixelCount);Ink.SetNumUninitialized(SpectrumPixelCount);
-    const bool Project=Edit.Selected && (bEdit || Remaining>0);
+    const bool Project=Edit.bPlaced && (bEdit || Remaining>0);
     for(int Y=0;Y<RasterSize;++Y) for(int X=0;X<RasterSize;++X)
     {
         const int I=Y*RasterSize+X;
@@ -241,7 +244,9 @@ void ASpectrumHUD::Tick(float Dt)
 {
     using namespace Spectrum;
     Super::Tick(Dt);
-    if(!bReady || bEdit || bDone || !PlayerOwner || !PlayerOwner->GetPawn()) return;
+    if(!bReady || bEdit || !PlayerOwner || !PlayerOwner->GetPawn()) return;
+    Street.Update(Dt);
+    if(bDone) return;
     const FVector Pos=PlayerOwner->GetPawn()->GetActorLocation();
     if(ReturnPulse->IsVisible())
     {
@@ -266,7 +271,7 @@ void ASpectrumHUD::Tick(float Dt)
         Remaining=FMath::Max(0.,Remaining-Dt);
         if(Remaining==0)
         {
-            Edit=LiveEdit; Edit.Selected=false;
+            Edit=LiveEdit; Edit.bPlaced=false;
             bSavedDrag=false;
             if(Step==6){Sample(Step,Eye,Source,Goal);Original=Source;}
             Refresh();

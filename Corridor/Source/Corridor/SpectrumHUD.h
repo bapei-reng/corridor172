@@ -3,6 +3,7 @@
 #include "GameFramework/HUD.h"
 #include "QuietGuide.inl"
 #include "Spectrum.h"
+#include "SpectrumStreet.h"
 #include "SpectrumHUD.generated.h"
 
 class UProceduralMeshComponent;
@@ -27,7 +28,8 @@ private:
     UPROPERTY() TObjectPtr<UMaterialInterface> ImageMaterial;
     UPROPERTY() TObjectPtr<UMaterialInterface> FrameMaterial;
     UPROPERTY() TObjectPtr<UStaticMesh> Cube;
-    int Step=0,DragMode=0;
+    int Step=0;
+    bool bDragging=false;
     bool bReady=false,bEdit=false,bLive=false,bWaiting=false,bDone=false;
     bool bShift=false,bCtrl=false,bLiveBefore=false,bSavedDrag=false;
     double Remaining=0,StartTime=0,NoticeEnd=0,TurnAt=0;
@@ -41,6 +43,7 @@ private:
     Spectrum::FResult Result;
     TArray<Spectrum::FEdit> History;
     FQuietGuide Guide;
+    FSpectrumStreet Street;
     UTexture2D* Texture(const Spectrum::FSpectrumImage& Image);
     void Upload(int Index,const Spectrum::FSpectrumImage& Image);
     UProceduralMeshComponent* Screen(FVector Center,double Size,int Index,bool Back=false);
@@ -58,7 +61,7 @@ private:
     bool AdjustAt(FVector2D P,int Delta);
     bool ReadCursor(FVector2D& P) const;
     void Save();
-    void Enter();
+    void Enter(int Plate=-1);
     void Leave(bool Commit);
     const TCHAR* ViewIssue() const;
     bool InView() const {return ViewIssue()==nullptr;}
@@ -68,6 +71,7 @@ private:
     void Say(FString Value);
 #if WITH_DEV_AUTOMATION_TESTS
     void CheckSpectrum();
+    void CheckStreet();
     int CheckFrame=0;
 #endif
 };

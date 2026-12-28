@@ -40,7 +40,7 @@ void ASpectrumHUD::CheckSpectrum()
         {
             FSpectrumImage Data;FMask Target,Ink;
             Sample(I,Focus,Data,Target);
-            FEdit Test=FEdit::Default(I);Test.Selected=true;
+            FEdit Test=FEdit::Default(I);Test.bPlaced=true;
             auto Check=[&](){Extract(Data,Test,Ink);return Evaluate(I,Target,Ink,Test,Radius,HalfHeight);};
             // Check every distinct mask obtainable from a single raw channel
             // or unmodified RGB. A strict threshold only changes at a sample value.
@@ -160,14 +160,34 @@ void ASpectrumHUD::CheckSpectrum()
     if(Local==32)
     {
         Key(EKeys::Tab);ensureAlways(bEdit && UGameplayStatics::IsGamePaused(this));
-        Press({180,180});Release({510,500});ensureAlways(!Edit.Selected);
-        Key(EKeys::RightMouseButton);
+        ensureAlways(!Edit.bPlaced && History.IsEmpty());
+        // Click and missed drop do not place anything. A bare Tab cannot submit.
+        Press({180,180});Release({180,180});
+        Press({180,180});Release({245,250});
+        ensureAlways(!Edit.bPlaced && History.IsEmpty());
+        Key(EKeys::Tab);
+        ensureAlways(!bEdit && !Remaining && !Guide.Count(EAttempt::SpectrumStep,Step));
+        Key(EKeys::Tab);Key(EKeys::RightMouseButton);
         ensureAlways(!bEdit && !Remaining);
         Key(EKeys::Tab);
-        Press({128,141});Release({575,548});
-        ensureAlways(Edit.Selected);
+        Key(EKeys::F);ensureAlways(Edit.Flip);
+        Key(EKeys::R);ensureAlways(!Edit.bPlaced && !Edit.Flip);
+        if(Step==6){Key(EKeys::C);Key(EKeys::K);}
+    }
+    if(Local==34) Shot(TEXT("AutoBoard"));
+    if(Local==36)
+    {
+        const auto Ready=Edit;
+        Press({240,256});Release({832,256});
+        ensureAlways(Edit.bPlaced && Edit.Offset.IsNearlyZero());
+        Key(EKeys::LeftControl);Key(EKeys::Z);Handle(EKeys::LeftControl,IE_Released);
+        ensureAlways(Edit==Ready);
         Press({344,342});Release({936,342});
-        ensureAlways(Edit.Offset.IsNearlyZero());
+        ensureAlways(Edit.bPlaced && Edit.Offset.IsNearlyZero());
+        const auto Dropped=Edit;
+        Press({936,342});Release({344,342});
+        ensureAlways(Edit==Dropped);
+        UE_LOG(LogTemp,Display,TEXT("SP_AUTOBOARD step=%d placed=%d"),Step,Edit.bPlaced);
         if(Step==0)
         {
             const auto Previous=Edit;
@@ -205,7 +225,7 @@ void ASpectrumHUD::CheckSpectrum()
         for(int N=0;N<(Step==4?12:8);++N) Key(EKeys::MouseScrollUp);
         Handle(EKeys::LeftShift,IE_Released);
         Key(EKeys::Tab);
-        ensureAlways(Edit.Selected && Edit.Offset==Failed.Offset && Edit.Threshold==(Step==4?130:60));
+        ensureAlways(Edit.bPlaced && Edit.Offset==Failed.Offset && Edit.Threshold==(Step==4?130:60));
         ensureAlways(Result.Pass && (Edit.MixId==EMix::Difference)==(Step==5));
         UE_LOG(LogTemp,Display,TEXT("SP_RETRY step=%d T=%d mix=%d filter=%d pass=%d"),
             Step,Edit.Threshold,int(Edit.MixId),int(Edit.FilterId),Result.Pass);
@@ -227,15 +247,15 @@ void ASpectrumHUD::CheckSpectrum()
     }
     if(Local==65 && Step==0)
     {
-        ensureAlways(Remaining==0 && !Edit.Selected && Gates[0]->GetActorEnableCollision());
+        ensureAlways(Remaining==0 && !Edit.bPlaced && Gates[0]->GetActorEnableCollision());
         UE_LOG(LogTemp,Display,TEXT("SP_EXPIRY_CHECK"));
-        Key(EKeys::Tab);Press({128,141});Release({575,548});
+        Key(EKeys::Tab);ensureAlways(!Edit.bPlaced);
         Press({344,342});Release({936,342});Key(EKeys::Tab);
     }
     if(Local==66)
     {
         const double Prior=Remaining;
-        Key(EKeys::Tab);ensureAlways(Edit.Selected && Remaining==Prior);
+        Key(EKeys::Tab);ensureAlways(Edit.bPlaced && Remaining==Prior);
         Key(EKeys::RightMouseButton);ensureAlways(Remaining==Prior);
         for(int I=0;I<(Step==0?1:2);++I){Key(EKeys::Tab);Key(EKeys::Tab);}
         ensureAlways(Guide.Count(EAttempt::SpectrumStep,Step)==3 && Guide.Line);
@@ -296,5 +316,125 @@ void ASpectrumHUD::CheckSpectrum()
         PlayerOwner->ConsoleCommand(TEXT("Input.+key W"));
     }
     if(Local==115 && bWaiting) Shot(TEXT("Pass"));
+}
+void ASpectrumHUD::CheckStreet()
+{
+    auto* Ch=PlayerOwner->GetCharacter();
+    if(!Ch) return;
+    const int N=CheckFrame++;
+    const int Id=N/120, T=N%120;
+    auto Key=[&](FKey K){Handle(K,IE_Pressed);Handle(K,IE_Released);};
+    auto Shot=[&](const TCHAR* Tag)
+    {
+        FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("Street_%d_%s.png"),Id,Tag),false,false);
+    };
+    auto View=[&](double X,double Y,double Pitch,double Yaw)
+    {
+        Ch->GetCharacterMovement()->StopMovementImmediately();
+        Ch->SetActorLocation({X,Y,98},false,nullptr,ETeleportType::TeleportPhysics);
+        PlayerOwner->SetControlRotation(FRotator(Pitch,Yaw,0.));
+    };
+    if(Id==3)
+    {
+        if(T==1)
+        {
+            ensureAlways(Street.Owned==7);
+            Key(EKeys::MouseScrollUp);ensureAlways(Street.Equipped==0);
+            Key(EKeys::MouseScrollDown);ensureAlways(Street.Equipped==2);
+            View(245,60,0,0);
+        }
+        if(T==12)
+        {
+            Key(EKeys::Tab);ensureAlways(bEdit);
+            Key(EKeys::F);Key(EKeys::RightMouseButton);
+            ensureAlways(!bEdit && Street.Equipped==2 && Street.Owned==7);
+            View(1350,-140,0,90);
+        }
+        if(T==24) Shot(TEXT("Ribbon"));
+        if(T==30)
+        {
+            UE_LOG(LogTemp,Display,TEXT("STREET_CHECK_END owned=%d"),Street.Owned);
+            FPlatformMisc::RequestExit(false);
+        }
+        return;
+    }
+    const double X=450+1800*Id;
+    auto& Viewer=Street.Stereo;
+    if(T==2) View(X-97,-66.55,-7,78);
+    if(T==10) Shot(TEXT("Approach"));
+    if(T==12)
+    {
+        Key(EKeys::Tab);
+        ensureAlways(bEdit && Viewer.Active==Id && !(Street.Owned&(1<<Id)));
+        if(Viewer.Active!=Id){FPlatformMisc::RequestExit(false);return;}
+        Key(EKeys::Tab);
+        ensureAlways(!bEdit && !Viewer.Plates[Id].Misses);
+        Key(EKeys::Tab);
+        Viewer.Press(500);Viewer.Release(535);
+        ensureAlways(!Viewer.Solved());
+        Key(EKeys::Tab);
+        ensureAlways(!bEdit && Viewer.Plates[Id].Remaining==10. && !(Street.Owned&(1<<Id)));
+        Key(EKeys::Tab);ensureAlways(Viewer.Shift==35);
+        Key(EKeys::R);
+        Handle(EKeys::LeftControl,IE_Pressed);Key(EKeys::Z);Handle(EKeys::LeftControl,IE_Released);
+        ensureAlways(Viewer.Shift==35);
+        Key(EKeys::RightMouseButton);
+        ensureAlways(!bEdit && Viewer.Plates[Id].Remaining==10.);
+        Viewer.Tick(10.01);
+        ensureAlways(!Viewer.Plates[Id].Saved && !Viewer.Plates[Id].Remaining);
+    }
+    if(T==14){Key(EKeys::Tab);Key(EKeys::R);}
+    if(T==18) Shot(TEXT("Pattern"));
+    if(T==20)
+    {
+        Viewer.Press(580);
+        Viewer.Move(627);
+        ensureAlways(!Viewer.Solved());
+        Viewer.Release(627);
+    }
+    if(T==24) Shot(TEXT("Mismatch"));
+    if(T==26)
+    {
+        Key(EKeys::R);
+        const int D=Id==0?86:Id==1?-102:74;
+        Viewer.Press(600);Viewer.Release(600-D+2);
+        ensureAlways(Viewer.Solved() && Viewer.Shift==-D);
+        Viewer.Reset();
+        Viewer.Press(600);Viewer.Release(600+D+10);
+        ensureAlways(!Viewer.Solved());
+        Viewer.Reset();
+        Viewer.Press(600);Viewer.Release(600+D);
+        UE_LOG(LogTemp,Display,TEXT("STEREO_SOLVE id=%d dx=%d IoU=%.4f"),Id,Viewer.Shift,Viewer.IoU);
+        ensureAlways(Viewer.Solved() && !(Street.Owned&(1<<Id)));
+    }
+    if(T==32) Shot(TEXT("Aligned"));
+    if(T==38)
+    {
+        Key(EKeys::Tab);
+        ensureAlways(!bEdit && Street.Equipped==Id && (Street.Owned&(1<<Id)));
+    }
+    if(T==47) Shot(TEXT("Held"));
+    if(T==48) View(X-145,35,Id==2?-38:-14,0);
+    if(T==55) Key(EKeys::LeftMouseButton);
+    if(T==61)
+    {
+        ensureAlways(Street.Motion==FSpectrumStreet::EMotion::Flying);
+        Shot(TEXT("Throw"));
+    }
+    if(T==76 && Id==1) ensureAlways(Street.Motion==FSpectrumStreet::EMotion::Returning);
+    if(T==87)
+    {
+        UE_LOG(LogTemp,Display,TEXT("STREET_PLAY id=%d motion=%d bounce=%d spin=%.1f"),
+            Id,int(Street.Motion),Street.Bounces,Street.Spin);
+        if(Id==0) ensureAlways(Street.Bounces>0);
+        if(Id==2) ensureAlways(Street.Motion==FSpectrumStreet::EMotion::Spinning && Street.Spin>0);
+        Shot(TEXT("Play"));
+    }
+    if(T==114)
+    {
+        if(Id==1) ensureAlways(Street.Motion==FSpectrumStreet::EMotion::Held);
+        Key(EKeys::RightMouseButton);
+        ensureAlways(Street.Motion==FSpectrumStreet::EMotion::Held);
+    }
 }
 #endif

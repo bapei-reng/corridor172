@@ -1,5 +1,6 @@
 #include "TransferHUD.h"
 #include "ChapterRoute.h"
+#include "EditOverlay.h"
 #include "TransferRotation.h"
 #include "GameFramework/GameModeBase.h"
 #include "UnrealClient.h"
@@ -2285,86 +2286,8 @@ void ATransferHUD::DrawVisor()
 {
     auto& S=*Scene;
     const auto& E=S.Edit;
-    const V Size=S.Cam.Size,C=Size*.5;
-    const double U=FMath::Min(Size.X/1280.,Size.Y/720.);
-    const float T=FMath::Clamp(VisorTime/BootDuration,0.f,1.f);
-    const float Pulse=T<1?FMath::Sin(UE_PI*T):0.f;
-    const FLinearColor Blue(.012f,.31f,1.f),Ice(.13f,.72f,1.f),Red(.95f,.035f,.13f);
-    // The canvas line path forces opaque pixels. Batch translucent quads instead.
-    TArray<FCanvasUVTri> Lines;
-    Lines.Reserve(T<1?360:160);
-    auto Flush=[&](){
-        if(Lines.IsEmpty()) return;
-        FCanvasTriangleItem Batch(Lines,GWhiteTexture);
-        Batch.BlendMode=SE_BLEND_Translucent;
-        Canvas->DrawItem(Batch);
-        Lines.Reset();
-    };
-    auto Line=[&](V A,V B,FLinearColor Tint,float Alpha,float Width=1.f){
-        if(Alpha<=.001f) return;
-        Tint.A=Alpha;
-        const V Dir=(B-A).GetSafeNormal();
-        const V W=V(-Dir.Y,Dir.X)*(.5*FMath::Max(1.,U*Width));
-        FCanvasUVTri Face{};
-        Face.V0_Color=Face.V1_Color=Face.V2_Color=Tint;
-        Face.V0_Pos=A-W;Face.V1_Pos=A+W;Face.V2_Pos=B+W;
-        Lines.Add(Face);
-        Face.V1_Pos=Face.V2_Pos;Face.V2_Pos=B-W;
-        Lines.Add(Face);
-    };
-    auto Readout=[&](V P,const FString& Text,FLinearColor Color,int Height=10){
-        FSlateFontInfo Font(GuideTypeface.Get(),FMath::Max(9,FMath::RoundToInt((Height+1)*U)),TEXT("Medium"));
-        Font.LetterSpacing=24;
-        FCanvasTextItem Item(P,FText::FromString(Text),Font,Color);
-        Item.EnableShadow(FLinearColor(.001f,.006f,.02f,.84f),V(1,1));
-        Canvas->DrawItem(Item);
-    };
-    // Lens calibration. A single sweep, with no input lock and no full-screen flash.
-    if(T<1)
-    {
-        const double Y=Size.Y*(1.15*T-.075);
-        DrawRect(FLinearColor(.004f,.03f,.10f,.16f*Pulse),0,0,Size.X,Size.Y);
-        for(int I=-16;I<=16;++I)
-        {
-            const double X=C.X+I*42*U;
-            Line(V(X,0),V(X,Size.Y),Blue,Pulse*(I%4?.08f:.16f));
-        }
-        for(int I=-10;I<=10;++I)
-        {
-            const double H=C.Y+I*42*U;
-            Line(V(0,H),V(Size.X,H),Blue,Pulse*(I%4?.08f:.16f));
-        }
-        for(int I=0;I<22;++I)
-        {
-            const double H=Y-I*4.*U;
-            DrawRect(FLinearColor(.008f,.32f,1.f,.20f*Pulse*FMath::Square(1.f-I/22.f)),0,H-4*U,Size.X,4*U);
-            Line(V(0,H),V(Size.X,H),Ice,.085*Pulse*(1.-I/22.));
-        }
-        Line(V(0,Y),V(Size.X,Y),Ice,.94f*Pulse,1.5);
-        Line(V(0,Y+3*U),V(Size.X,Y+3*U),Red,.25f*Pulse);
-        // Short coded segments at the sides of the active scan.
-        for(int D:{-1,1}) for(int I=0;I<10;++I)
-        {
-            const int Bits=(I*73+int(T*22)*43+D*19)&127;
-            V P(C.X+D*(C.X-38*U),Y-(6+I*6)*U);
-            Line(P,P-V(D*(4+Bits%29)*U,0),Ice,.65f*Pulse,I%3?1:2);
-        }
-        const V Reach=(C-V(43,51)*U)*FMath::InterpEaseOut(.16,1.,double(T),3.);
-        for(int I:{-1,1}) for(int J:{-1,1})
-        {
-            const V Corner=C+Reach*V(I,J);
-            for(V Leg:{V(-I*46,0),V(0,-J*29)})
-            {
-                Line(Corner+V(I*3*U,0),Corner+Leg*U+V(I*3*U,0),Red,.44f*Pulse,2.);
-                Line(Corner,Corner+Leg*U,Ice,Pulse,2.);
-            }
-        }
-    }
-    Flush();
-    // Small world-time indicator stays outside the working area.
-    const V Status(52*U,35*U);
-    for(int I:{0,1}) DrawRect(Ice,Status.X+(I*5)*U,Status.Y+3*U,2*U,11*U);
-    Readout(Status+V(18,0)*U,T<1?FString::Printf(TEXT("同步视野   %02d%%"),int(T*100)):TEXT("时间冻结   /   图像编辑"),Ice);
+    FEditOverlay Lens(*this,Canvas,GuideTypeface.Get(),true,VisorTime);
+    Lens.Scan(S.Cam.Size);
     if(!E.Valid()) return;
     if(S.Hall && !S.Drawing)
     {
@@ -2372,74 +2295,24 @@ void ATransferHUD::DrawVisor()
         {
             const double Factor=B.Timer.Scale*E.Scale;
             const double R=B.Size*Factor*.5;
-            const auto Tint=S.Hall->Clear(B,Factor)?Ice:Red;
+            const auto Tint=S.Hall->Clear(B,Factor)?Lens.Ice:Lens.Red;
             FVector Corner[8];
             for(int I=0;I<8;++I)
                 Corner[I]=B.Foot+R*FVector(I&1?1:-1,I&2?1:-1,I&4?2:0);
             for(int I=0;I<8;++I) for(int Bit:{1,2,4})
             {
                 if(I&Bit || S.Cam.Depth(Corner[I])<1 || S.Cam.Depth(Corner[I|Bit])<1) continue;
-                Line(S.Cam.Project(Corner[I]),S.Cam.Project(Corner[I|Bit]),Tint,.88f,1.5);
+                Lens.Line(S.Cam.Project(Corner[I]),S.Cam.Project(Corner[I|Bit]),Tint,.88f,1.5);
             }
             const FVector Top=B.Foot+FVector(0,0,R*2);
             if(S.Cam.Depth(Top)>1)
-                Readout(S.Cam.Project(Top)-V(20,18)*U,FString::Printf(TEXT("%.0f cm"),2*R),Tint);
+                Lens.Readout(S.Cam.Project(Top)-V(20,18)*Lens.U,FString::Printf(TEXT("%.0f cm"),2*R),Tint);
         }
     }
     Poly Frame=Box(E.Source-E.Half,E.Source+E.Half);
     for(V& P:Frame) P=E.Apply(P);
-    const float Snap=FMath::Clamp(S.SnapHold/.18f,0.f,1.f);
-    const float Shift=FMath::Max(Pulse,FMath::Clamp(S.TransformPulse/.14f,0.f,1.f));
-    for(int I=0;I<4;++I)
-    {
-        const V A=Frame[I],B=Frame[(I+1)%4];
-        V Tangent=(B-A).GetSafeNormal();
-        const double L=(B-A).Size();
-        const V Leg=Tangent*FMath::Min(15.*U,L*.24);
-        Line(A,B,Blue,.92f,1.);
-        if(Shift>.01)
-        {
-            const V Split=V(2.5*Shift*U,0);
-            Line(A+Split,B+Split,Red,.40*Shift);
-            Line(A-Split,B-Split,Ice,.45*Shift);
-        }
-        Line(A,A+Leg,Ice,1,2.2f);
-        Line(B,B-Leg,Ice,1,2.2f);
-        if(L>86*U)
-        {
-            V N=V(-Tangent.Y,Tangent.X)*U;
-            for(int K=1;K<12;++K)
-            {
-                V P=A+(B-A)*(K/12.);
-                Line(P,P+N*(K%3?3.:6.),Ice,K%3?.48:.90);
-            }
-        }
-        if(I<2 && L>120*U)
-        {
-            const V Depth=Frame[(I+3)%4]-A;
-            for(int K=1;K<=2;++K)
-            {
-                V P=A+(B-A)*(K/3.);
-                Line(P,P+Depth,Blue,.09+.13*Shift);
-            }
-        }
-    }
-    if(FMath::Min(E.Half.X,E.Half.Y)*E.Scale<14*U){Flush();return;}
-    for(int I=0;I<4;++I)
-    {
-        V Axis=V(1,0).GetRotated(90.*I+E.Angle)*U;
-        Line(E.Dest+Axis*3.,E.Dest+Axis*9.,Ice,.88f,1.25);
-    }
-    if(FMath::Abs(E.Angle)>.01 && Shift>0)
-    {
-        for(int I=-8;I<=8;++I)
-        {
-            const V Axis=V(0,-1).GetRotated(E.Angle+I*5.)*U;
-            Line(E.Dest+Axis*24.,E.Dest+Axis*(I%3?27.:31.),Ice,Shift*(I==0?1:.6),I==0?2:1);
-        }
-    }
-    Flush();
-    if(Snap>0) Readout(E.Dest+V(36,-9)*U,FString::Printf(TEXT("%.0f°  锁定"),E.Angle),Ice);
+    Lens.Selection(Frame,E.Dest,E.Angle,FMath::Min(E.Half.X,E.Half.Y)*E.Scale,
+        FMath::Clamp(S.SnapHold/.18f,0.f,1.f),FMath::Clamp(S.TransformPulse/.14f,0.f,1.f));
 }
 
 bool ATransferHUD::PortalSelection(Poly& Proposal) const
@@ -2693,159 +2566,7 @@ void ATransferHUD::DrawGlasses()
     if(GuideAlpha<=0 && TrayAlpha<=0 && Portal && Scene->Entry.Seconds<=0) return;
     const auto& S=*Scene;
     const auto& E=S.Edit;
-    const float U=FMath::Min(Canvas->SizeX/1280.f,Canvas->SizeY/720.f);
-    const float Width=Canvas->SizeX/U, Height=Canvas->SizeY/U;
-    const FLinearColor Blue(.055f,.83f,1.f),Dim(.49f,.76f,.84f),Bright(.86f,.97f,1.f);
-    const FLinearColor Amber(1.f,.48f,.09f);
-    float X=0,Y=0,Alpha=1;
-    auto Tint=[&](FLinearColor C,float Opacity=1.f){C.A=Opacity*Alpha;return C;};
-    auto Stroke=[&](float A,float B,float C,float D,float Opacity,float WidthPx=1.f)
-    {
-        DrawLine((X+A)*U,(Y+B)*U,(X+C)*U,(Y+D)*U,Tint(Blue,Opacity),FMath::Max(1.f,U*WidthPx));
-    };
-    auto Plate=[&](float Left,float Top,float W,float H)
-    {
-        const float R=Left+W,D=Top+H,K=FMath::Min(13.f,H*.27f);
-        // Chamfer opposing corners. Keep the outer instruments off the sightline.
-        const V Rim[]={{Left+K,Top},{R,Top},{R,D-K},{R-K,D},{Left,D},{Left,Top+K}};
-        TArray<FCanvasUVTri> Fill;
-        Fill.Reserve(4);
-        for(int I=1;I<5;++I)
-        {
-            FCanvasUVTri Tri{};
-            Tri.V0_Pos=(V(X,Y)+Rim[0])*U;
-            Tri.V1_Pos=(V(X,Y)+Rim[I])*U;
-            Tri.V2_Pos=(V(X,Y)+Rim[I+1])*U;
-            Tri.V0_Color=Tri.V1_Color=Tri.V2_Color=Tint(FLinearColor(.002f,.016f,.031f),.81f);
-            Fill.Add(Tri);
-        }
-        Canvas->K2_DrawTriangle(nullptr,Fill);
-        Stroke(Left,Top+K,Left+K,Top,.94f,1.6f);
-        Stroke(Left+K,Top,R,Top,.36f);
-        Stroke(Left,Top+K,Left,D,.42f);
-        Stroke(Left,D,R-K,D,.24f);
-        Stroke(R-K,D,R,D-K,.95f,1.5f);
-        Stroke(R,Top,R,D-K,.28f);
-        Stroke(Left+K,Top,Left+K+29,Top,1.f,2);
-        if(H>60)
-        {
-            for(int J=0;J<5;++J)
-            {
-                const float A=R-12-J*6;
-                DrawLine((X+A)*U,(Y+Top+6)*U,(X+A-4)*U,(Y+Top+12)*U,
-                    Tint(J<2?Amber:Blue,J<2?.96f:.44f),2*U);
-            }
-            Stroke(R-29,D,R-K,D,.9f,2);
-        }
-    };
-    enum class EMouseHint { Left, Wheel, Right };
-    // Draw at canvas resolution, with the same silhouette for the tray and inline hints.
-    auto MouseHint=[&](V Center,float H,EMouseHint Part,float Opacity,bool Tray)
-    {
-        const double K=H/28.;
-        const auto Cyan=Tint(Blue,Opacity),Hot=Tint(Amber,Opacity);
-        auto Line=[&](V A,V B,FLinearColor C,double Thickness=1.45)
-        {
-            const V P=Center+A*K,Q=Center+B*K;
-            DrawLine(P.X,P.Y,Q.X,Q.Y,C,FMath::Max(1.,Thickness*K));
-        };
-        for(int Side:{-1,1})
-        {
-            const bool Active=Part==(Side<0?EMouseHint::Left:EMouseHint::Right);
-            auto P=[&](double A,double B){return V(A*Side,B);};
-            // Fill the selected switch up to the wheel recess.
-            if(Active)
-            {
-                for(int Row=0;Row<10;++Row)
-                {
-                    const double Edge=Row<4?4.5+Row*1.15:8.6;
-                    Line(P(Row<2?1.:3.2,-12+Row),P(Edge,-12+Row),Hot,1.25);
-                }
-            }
-            const V Cap[]={P(1,-13),P(5,-12.6),P(8,-10.5),P(9.5,-7.5),P(9.5,-2),P(3,-2)};
-            for(int J=1;J<6;++J) Line(Cap[J-1],Cap[J],Active?Hot:Cyan);
-            Line(P(1,-13),P(1,-10),Active?Hot:Cyan);
-            const V Shell[]={P(0,.3),P(9.5,.3),P(9.5,6),P(8,10),P(5,12.5),P(0,13.5)};
-            for(int J=1;J<6;++J) Line(Shell[J-1],Shell[J],Cyan);
-            if(Tray && Active)
-            {
-                Line(P(17,-10),P(13,-6),Hot,2);
-                Line(P(13,-6),P(17,-2),Hot,2);
-            }
-        }
-        const bool Scroll=Part==EMouseHint::Wheel;
-        Line(V(0,-10),V(0,-1.5),Scroll?Hot:Cyan,Scroll?4.5:2.4);
-        if(Scroll)
-        {
-            for(int D:{-1,1})
-            {
-                const double T=D<0?-6:5;
-                Line(V(13,T),V(16,T+D*3),Hot,1.8);
-                Line(V(16,T+D*3),V(19,T),Hot,1.8);
-            }
-        }
-    };
-    auto Text=[&](float A,float B,const FString& Value,float Size,FLinearColor Color,float Opacity=.94f,int Tracking=0,bool Decode=true)
-    {
-        if(Value.IsEmpty()) return;
-        FSlateFontInfo Font(GuideTypeface.Get(),FMath::Max(9.f,FMath::RoundToFloat((Size+(Size>=14?2.f:1.f))*U)),
-            Size>=14 || Tracking>0 ? TEXT("Vector") : TEXT("Medium"));
-        Font.LetterSpacing=Tracking;
-        const V Pos(FMath::RoundToFloat((X+A)*U),FMath::RoundToFloat((Y+B)*U));
-        FString Display=Value;
-        // Decode only the next few glyphs, left to right, with a slight row delay.
-        if(S.Editing && VisorTime<BootDuration && Decode)
-        {
-            const float Offset=FMath::Clamp((Y+B)/Height,0.f,1.f)*.165f+.06f*(X+A)/Width;
-            const float Reveal=FMath::Clamp((VisorTime-Offset)/.22f,0.f,1.f);
-            const int Count=FMath::FloorToInt(Reveal*Value.Len());
-            const TCHAR* Symbols=TEXT("01ABCDEF3579#<>/");
-            if(Reveal<1.f)
-            {
-                Display=Value.Left(Count);
-                for(int I=Count;I<FMath::Min(Count+3,Value.Len());++I)
-                    Display.AppendChar(Symbols[(I*7+int(VisorTime*55)+int(A))&15]);
-                Opacity*=FMath::Min(1.f,Reveal*5);
-                if(Opacity<.01f) return;
-                Color=FLinearColor(.08f,.64f,1.f);
-            }
-        }
-        V Cursor=Pos;
-        auto Run=[&](const FString& Span)
-        {
-            if(Span.IsEmpty()) return;
-            FCanvasTextItem Label(Cursor,FText::FromString(Span),Font,Tint(Color,Opacity));
-            Label.EnableShadow(Tint(FLinearColor(.001f,.006f,.028f),.94f*Opacity),V(1,1));
-            Canvas->DrawItem(Label);
-            Cursor.X+=Label.DrawnSize.X;
-        };
-        // Do this after the visor reveal so icons follow the text animation.
-        int32 Start=0;
-        for(int32 I=0;I+1<Display.Len();++I)
-        {
-            EMouseHint Part;
-            if(Display[I]==TEXT('左') && Display[I+1]==TEXT('键')) Part=EMouseHint::Left;
-            else if(Display[I]==TEXT('右') && Display[I+1]==TEXT('键')) Part=EMouseHint::Right;
-            else if(Display[I]==TEXT('滚') && Display[I+1]==TEXT('轮')) Part=EMouseHint::Wheel;
-            else continue;
-            Run(Display.Mid(Start,I-Start));
-            MouseHint(Cursor+V(11,11)*U,21*U,Part,Opacity,false);
-            Cursor.X+=(Part==EMouseHint::Wheel?29:22)*U;
-            ++I;
-            Start=I+1;
-        }
-        Run(Start?Display.Mid(Start):Display);
-    };
-    auto Ticks=[&](float A,float B,int Count,int Active)
-    {
-        for(int J=0;J<Count;++J)
-        {
-            float K=A+J*5;
-            bool Major=J%5==0;
-            float L=Major?4.f:1.5f;
-            Stroke(K,B-L,K,B+L,J<=Active?(Major?.94f:.54f):.21f);
-        }
-    };
+    FEditOverlay Glass(*this,Canvas,GuideTypeface.Get(),S.Editing,VisorTime);
     float Remaining=S.Entry.Seconds;
     int TimerCount=0;
     auto Earliest=[&](float Time){
@@ -2859,16 +2580,16 @@ void ATransferHUD::DrawGlasses()
     for(const auto& Stamp:S.Stamps) if(!Stamp.Attached) Earliest(Stamp.Clock.Seconds);
     if(GuideAlpha>0)
     {
-        Alpha=GuideAlpha;
-        X=68-(1-Alpha)*18;
-        Y=Height*.45f-38;
+        Glass.Alpha=GuideAlpha;
+        Glass.X=68-(1-Glass.Alpha)*18;
+        Glass.Y=Glass.Height*.45f-38;
         // The full tutorial belongs to the opening chamber only.
         auto Progress=[&](const TCHAR* Id,const FString& Value)
         {
-            X=48;Y=Height*.115f;
-            Stroke(-9,1,-9,19,.9f,2);
-            Text(0,0,Id,11,Amber,.98f,18);
-            if(!Value.IsEmpty()) Text(59,-1,Value,12,Bright);
+            Glass.X=48;Glass.Y=Glass.Height*.115f;
+            Glass.Stroke(-9,1,-9,19,.9f,2);
+            Glass.Text(0,0,Id,11,Glass.Amber,.98f,18);
+            if(!Value.IsEmpty()) Glass.Text(59,-1,Value,12,Glass.Bright);
         };
         const double PlayerX=PlayerOwner->PlayerCameraManager->GetCameraLocation().X;
         const bool Rotation=Door && Door->IsShattered() && S.Plug.IsValid() && PlayerX>2850;
@@ -2878,8 +2599,8 @@ void ATransferHUD::DrawGlasses()
             Progress(TEXT("P4"),P.Progress(S.Editing));
             if(S.Editing && P.Pick>=0 && !P.Ready)
             {
-                DrawLine(P.Miss.X-6,P.Miss.Y,P.Miss.X+6,P.Miss.Y,Amber,2);
-                DrawLine(P.Miss.X,P.Miss.Y-6,P.Miss.X,P.Miss.Y+6,Amber,2);
+                DrawLine(P.Miss.X-6,P.Miss.Y,P.Miss.X+6,P.Miss.Y,Glass.Amber,2);
+                DrawLine(P.Miss.X,P.Miss.Y-6,P.Miss.X,P.Miss.Y+6,Glass.Amber,2);
             }
             if(!S.Editing && P.Stage>0 && P.Stage<5 && P.Stage!=2)
             {
@@ -2892,21 +2613,21 @@ void ATransferHUD::DrawGlasses()
                     V Screen;
                     if(PlayerOwner->ProjectWorldLocationToScreen(Target,Screen,true))
                     {
-                        Screen.X=FMath::Clamp(Screen.X,25.*U,(Width-25.)*U);
-                        Screen.Y=FMath::Clamp(Screen.Y,25.*U,(Height-46.)*U);
+                        Screen.X=FMath::Clamp(Screen.X,25.*Glass.U,(Glass.Width-25.)*Glass.U);
+                        Screen.Y=FMath::Clamp(Screen.Y,25.*Glass.U,(Glass.Height-46.)*Glass.U);
                         for(int I=0;I<4;++I)
                         {
-                            V L=Screen+V(10,0).GetRotated(I*90.)*U,R=Screen+V(10,0).GetRotated((I+1)*90.)*U;
-                            DrawLine(L.X,L.Y,R.X,R.Y,Blue,2*U);
+                            V L=Screen+V(10,0).GetRotated(I*90.)*Glass.U,R=Screen+V(10,0).GetRotated((I+1)*90.)*Glass.U;
+                            DrawLine(L.X,L.Y,R.X,R.Y,Glass.Blue,2*Glass.U);
                         }
                     }
                 }
             }
             if(S.Hall->Companion && (P.Stage==1 || P.Stage==3))
             {
-                X=Width-210;Y=Height*.22f;
-                Plate(-8,-6,184,163);
-                Text(4,3,P.Stage==1?TEXT("机器人   /   侧面"):TEXT("机器人   /   正面"),10,Blue);
+                Glass.X=Glass.Width-210;Glass.Y=Glass.Height*.22f;
+                Glass.Plate(-8,-6,184,163);
+                Glass.Text(4,3,P.Stage==1?TEXT("机器人   /   侧面"):TEXT("机器人   /   正面"),10,Glass.Blue);
                 for(const auto& Band:P.Bands)
                 {
                     for(int J=0;J<Band.Show.Num();J+=4)
@@ -2915,10 +2636,10 @@ void ATransferHUD::DrawGlasses()
                             FVector W=P.Point(Band.Show[J+K],Band.Key[J+K].X+Band.Preview);
                             V Q=P.Project(W,P.Stage==1);
                             Q.X=FMath::Clamp(Q.X,-371.,371.);Q.Y=FMath::Clamp(Q.Y,-288.,288.);
-                            return (V(X+82,Y+87)+Q*.213)*U;
+                            return (V(Glass.X+82,Glass.Y+87)+Q*.213)*Glass.U;
                         };
                         V L=Other(0),R=Other(1);
-                        DrawLine(L.X,L.Y,R.X,R.Y,Band.Locked?Blue:Amber,1.3*U);
+                        DrawLine(L.X,L.Y,R.X,R.Y,Band.Locked?Glass.Blue:Glass.Amber,1.3*Glass.U);
                     }
                 }
             }
@@ -2951,21 +2672,21 @@ void ATransferHUD::DrawGlasses()
                 const FVector Aim=PlayerOwner->PlayerCameraManager->GetCameraRotation().Vector();
                 if((Aim|P.N)<.998)
                 {
-                    const V Q=V(Width,Height)*.5;
+                    const V Q=V(Glass.Width,Glass.Height)*.5;
                     const FVector Dir=P.N;
                     const FRotationMatrix ViewAxes(PlayerOwner->PlayerCameraManager->GetCameraRotation());
                     V Offset(Dir|ViewAxes.GetUnitAxis(EAxis::Y),-(Dir|ViewAxes.GetUnitAxis(EAxis::Z)));
-                    Offset=Offset.GetSafeNormal()*FMath::Min(Height*.31,Offset.Size()*Width*.5/FMath::Max(.1,Aim|Dir));
-                    const V A=(Q+Offset)*U;
-                    DrawLine(A.X-5,A.Y,A.X+5,A.Y,Blue,1.5f);
-                    DrawLine(A.X,A.Y-5,A.X,A.Y+5,Blue,1.5f);
+                    Offset=Offset.GetSafeNormal()*FMath::Min(Glass.Height*.31,Offset.Size()*Glass.Width*.5/FMath::Max(.1,Aim|Dir));
+                    const V A=(Q+Offset)*Glass.U;
+                    DrawLine(A.X-5,A.Y,A.X+5,A.Y,Glass.Blue,1.5f);
+                    DrawLine(A.X,A.Y-5,A.X,A.Y+5,Glass.Blue,1.5f);
                 }
             }
             if(S.Editing && !P.Ready && !P.Solved)
             {
                 const V Q=S.Cam.Project(P.World(P.Error));
-                DrawLine(Q.X-6,Q.Y,Q.X+6,Q.Y,Amber,1.5f);
-                DrawLine(Q.X,Q.Y-6,Q.X,Q.Y+6,Amber,1.5f);
+                DrawLine(Q.X-6,Q.Y,Q.X+6,Q.Y,Glass.Amber,1.5f);
+                DrawLine(Q.X,Q.Y-6,Q.X,Q.Y+6,Glass.Amber,1.5f);
             }
         }
         else if(S.Hall)
@@ -2985,8 +2706,8 @@ void ATransferHUD::DrawGlasses()
                     else if(G.Gap>15 && !S.Editing)
                     {
                         V Q=G.BreakAt;
-                        DrawLine(Q.X-5,Q.Y,Q.X+5,Q.Y,Blue,1.5f);
-                        DrawLine(Q.X,Q.Y-5,Q.X,Q.Y+5,Blue,1.5f);
+                        DrawLine(Q.X-5,Q.Y,Q.X+5,Q.Y,Glass.Blue,1.5f);
+                        DrawLine(Q.X,Q.Y-5,Q.X,Q.Y+5,Glass.Blue,1.5f);
                     }
                 }
                 else if(H.Armed) State+=TEXT("    出口已开启");
@@ -2995,8 +2716,8 @@ void ATransferHUD::DrawGlasses()
                     V Q;
                     if(PlayerOwner->ProjectWorldLocationToScreen(FVector(510,-680,312),Q))
                     {
-                        DrawLine(Q.X-7*U,Q.Y,Q.X,Q.Y+6*U,Blue,2*U);
-                        DrawLine(Q.X+7*U,Q.Y,Q.X,Q.Y+6*U,Blue,2*U);
+                        DrawLine(Q.X-7*Glass.U,Q.Y,Q.X,Q.Y+6*Glass.U,Glass.Blue,2*Glass.U);
+                        DrawLine(Q.X+7*Glass.U,Q.Y,Q.X,Q.Y+6*Glass.U,Glass.Blue,2*Glass.U);
                     }
                 }
             }
@@ -3018,10 +2739,10 @@ void ATransferHUD::DrawGlasses()
                     FString::Printf(TEXT("开度  %.0f%%"),Slide->Fraction()*100.));
                 if(!S.Editing && Near && !Pulling)
                 {
-                    const FLinearColor Dot=Focus?Blue:Bright;
+                    const FLinearColor Dot=Focus?Glass.Blue:Glass.Bright;
                     const float R=Focus?3.f:1.7f;
-                    DrawRect(Tint(FLinearColor::Black,.7f),(Width*.5-R-1)*U,(Height*.5-R-1)*U,(2*R+2)*U,(2*R+2)*U);
-                    DrawRect(Tint(Dot,.95f),(Width*.5-R)*U,(Height*.5-R)*U,2*R*U,2*R*U);
+                    DrawRect(Glass.Tint(FLinearColor::Black,.7f),(Glass.Width*.5-R-1)*Glass.U,(Glass.Height*.5-R-1)*Glass.U,(2*R+2)*Glass.U,(2*R+2)*Glass.U);
+                    DrawRect(Glass.Tint(Dot,.95f),(Glass.Width*.5-R)*Glass.U,(Glass.Height*.5-R)*Glass.U,2*R*Glass.U,2*R*Glass.U);
                 }
             }
             else
@@ -3103,66 +2824,25 @@ void ATransferHUD::DrawGlasses()
                 Line2=TEXT("Tab   进入图像编辑");
             }
             if(!S.Editing && S.MessageTime>0) Line2=S.Message;
-            Plate(-14,-10,410,100);
-            Text(0,1,TEXT("光口"),10,Bright,.97f,65);
-            Text(-2,21,FString::Printf(TEXT("0%d"),Stage),17,Amber,.98f);
-            Text(0,55,TEXT("/ 04"),9,Blue,.96f,25);
-            Stroke(48,3,48,73,.30f);
+            Glass.Plate(-14,-10,410,100);
+            Glass.Text(0,1,TEXT("光口"),10,Glass.Bright,.97f,65);
+            Glass.Text(-2,21,FString::Printf(TEXT("0%d"),Stage),17,Glass.Amber,.98f);
+            Glass.Text(0,55,TEXT("/ 04"),9,Glass.Blue,.96f,25);
+            Glass.Stroke(48,3,48,73,.30f);
             for(int Row=0;Row<4;++Row)
-                Stroke(48,3+18*Row,48,16+18*Row,Row==Stage-1?1.f:.46f,Row==Stage-1?2.f:1.f);
-            Text(61,-2,Title,15,Bright,.98f,65);
-            Text(61,30,Line1,12,Bright,.96f);
-            Text(61,56,Line2,11,Blue,.99f);
+                Glass.Stroke(48,3+18*Row,48,16+18*Row,Row==Stage-1?1.f:.46f,Row==Stage-1?2.f:1.f);
+            Glass.Text(61,-2,Title,15,Glass.Bright,.98f,65);
+            Glass.Text(61,30,Line1,12,Glass.Bright,.96f);
+            Glass.Text(61,56,Line2,11,Glass.Blue,.99f);
         }
     }
     if(!Portal) S.Guide.Draw(Canvas,GuideTypeface.Get());
-    if(Remaining>0)
-    {
-        Alpha=1;
-        X=Width-225;
-        Y=49;
-        Plate(-10,-5,214,36);
-        Stroke(58,4,58,21,.58f);
-        Ticks(0,13,11,FMath::CeilToInt(Remaining));
-        Text(67,3,FString::Printf(TEXT("%s  %.1f s"),S.Editing?TEXT("暂停"):TimerCount>1?TEXT("最早复原"):TEXT("复原"),Remaining),11,Blue,.94f);
-    }
+    Glass.Timer(Remaining,TimerCount);
     if(TrayAlpha<=0) return;
-    Alpha=TrayAlpha;
-    X=(Width-1130)*.5f;
-    Y=Height-80+(1-Alpha)*16;
-    const double BaseScale=E.Valid()?ScaleBase():1.;
-    const double Scale=BaseScale*E.Scale;
-    Plate(-16,-5,1162,72);
-    Ticks(268,12,21,FMath::RoundToInt(Scale*4));
-    Text(395,3,FString::Printf(TEXT("缩放  %.2f / 5    旋转  %.0f°    镜像  %s"),Scale,E.Angle,E.Mirror?TEXT("开"):TEXT("关")),10,Bright,.84f);
-    Text(692,3,FString::Printf(TEXT("位移  %+.0f   %+.0f  px"),E.Dest.X-E.Source.X,E.Dest.Y-E.Source.Y),10,Dim,.85f);
-    auto Key=[&](float Left,float Offset,const TCHAR* Label,const TCHAR* Action)
-    {
-        if(Left>0) Stroke(Left-22,39,Left-22,54,.55f);
-        DrawRect(Tint(Blue,.14f),(X+Left-5)*U,(Y+34)*U,(Offset-3)*U,25*U);
-        Stroke(Left-5,59,Left+Offset-8,59,.76f);
-        Text(Left,36,Label,11,Blue,1.f,22);
-        Text(Left+Offset,36,Action,11,Bright,.83f);
-    };
-    auto MouseKey=[&](float Left,EMouseHint Part,const TCHAR* Action)
-    {
-        if(Left>0) Stroke(Left-22,39,Left-22,54,.55f);
-        MouseHint(V(X+Left+15,Y+46)*U,31*U,Part,1.f,true);
-        Text(Left+46,36,Action,11,Bright,.94f);
-    };
-    MouseKey(0,EMouseHint::Left,TEXT("框选 / 拖动"));
-    if(S.Dual || (S.Phase && S.Phase->Number==2)) Text(186,36,TEXT("缩放锁定"),11,Dim);
-    else MouseKey(186,EMouseHint::Wheel,TEXT("缩放"));
-    if(S.Dual && S.Dual->Stage==3) Text(325,36,TEXT("左右拖动  /  深度"),11,Blue);
-    else
-    {
-        Key(325,40,TEXT("Q E"),TEXT("旋转"));
-        Key(447,26,TEXT("F"),TEXT("镜像"));
-    }
-    Key(559,78,TEXT("CTRL+Z"),TEXT("撤销"));
-    Key(722,28,TEXT("R"),TEXT("复位"));
-    MouseKey(841,EMouseHint::Right,TEXT("取消"));
-    Key(990,51,TEXT("TAB"),TEXT("确认退出"));
+    using ETools=FEditOverlay::ETools;
+    const auto Tools=S.Dual && S.Dual->Stage==3?ETools::Depth:
+        (S.Dual || (S.Phase && S.Phase->Number==2))?ETools::NoZoom:ETools::Normal;
+    Glass.Tray(TrayAlpha,Tools,E.Dest-E.Source,(E.Valid()?ScaleBase():1.)*E.Scale,E.Angle,E.Mirror);
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -3216,7 +2896,7 @@ void ATransferHUD::CheckIntro()
         case 83: Key(EKeys::Tab);ensureAlways(UGameplayStatics::IsGamePaused(this));break;
         case 85: S.PauseStamp=GetWorld()->GetTimeSeconds();break;
         case 89:
-            ensureAlways(S.PauseStamp==GetWorld()->GetTimeSeconds() && VisorTime>0.f && VisorTime<BootDuration);
+            ensureAlways(S.PauseStamp==GetWorld()->GetTimeSeconds() && VisorTime>0.f && VisorTime<FEditOverlay::BootDuration);
             UE_LOG(LogTemp,Display,TEXT("Visor pause world=%.4f HUD=%.4f"),GetWorld()->GetTimeSeconds()-S.PauseStamp,VisorTime);
             Shot(TEXT("IntroActivation.png"));break;
         case 92: Select();Key(EKeys::E);Key(EKeys::F);Key(EKeys::MouseScrollUp);break;
@@ -3227,13 +2907,13 @@ void ATransferHUD::CheckIntro()
             ensureAlways(VisorTime==0 && S.Editing);
             break;
         case 102:
-            ensureAlways(VisorTime<BootDuration && S.Editing);
+            ensureAlways(VisorTime<FEditOverlay::BootDuration && S.Editing);
             Select();
             for(int I=0;I<22;++I) Key(EKeys::MouseScrollUp);
             break;
         case 106: Shot(TEXT("IntroDecode.png"));break;
         case 115:
-            ensureAlways(UGameplayStatics::IsGamePaused(this) && VisorTime>=BootDuration);
+            ensureAlways(UGameplayStatics::IsGamePaused(this) && VisorTime>=FEditOverlay::BootDuration);
             Shot(TEXT("IntroZoom.png"));break;
         case 120:
             Key(EKeys::Tab);
